@@ -39,7 +39,9 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       # Every network call is mocked from fixtures, so this needs no keys or PHP.
-      - run: npx playwright test --project=desktop-light
+      # One worker: each page software-renders its map, and two at once on a small runner starve the CPU
+      # (the marker-drag and feedback tests then time out).
+      - run: npx playwright test --project=desktop-light --workers=1
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
