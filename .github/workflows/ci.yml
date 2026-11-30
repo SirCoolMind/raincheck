@@ -27,7 +27,8 @@ jobs:
 
   e2e:
     name: E2E (desktop, light)
-    runs-on: ubuntu-latest
+    # Pinned: Playwright 1.50 (package.json) has no Chromium build for newer Ubuntu images.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
