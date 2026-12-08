@@ -22,7 +22,7 @@ const noRadar = { wet: null, withinWindow: false };
 
 describe('constants / helpers', () => {
   it('constants', () => {
-    expect(RULE_VERSION).toBe('v3');
+    expect(RULE_VERSION).toBe('v4');
     expect(RADAR_CLEAR_WINDOW_MIN).toBe(40);
     expect(RADAR_AREA_CLEAR_WINDOW_MIN).toBe(90);
     expect(RAIN_MMH).toBe(1);
@@ -185,5 +185,98 @@ describe('wide-area clear radar (rule v3)', () => {
     expect(judge(votes(1, 1, 1, 1), { ...area(), areaClear: null }).level).toBe('rain');
     expect(judge(votes(1, 1, 1, 1), area(true, false)).level).toBe('rain');
     expect(judge(votes(1, 1, 1, 1), { ...area(), wet: true }).level).toBe('heavy');
+  });
+});
+
+describe('Rule v4 weighted ensemble, drizzle filter, and Lagrangian nowcast fusion', () => {
+  it('down-weights low-probability tropical drizzle smear (<25% prob)', () => {
+    const drizzle: Vote[] = [0.5, 0.5, 0.5, 0.5, 0].map((mmh, i) => ({
+      source: `s${i}` as SourceId,
+      mmh,
+      prob: mmh > 0 ? 15 : 5,
+    }));
+    const v = judge(drizzle, noRadar);
+    expect(v.level).toBe('dry');
+    // Same rate at high probability (80%) stays possible
+    const realLight: Vote[] = [0.5, 0.5, 0.5, 0.5, 0].map((mmh, i) => ({
+      source: `s${i}` as SourceId,
+      mmh,
+      prob: mmh > 0 ? 80 : 10,
+    }));
+    expect(judge(realLight, noRadar).level).toBe('possible');
+  });
+
+  it('uses weights to resolve close splits and computes expectedMmh + rainChance', () => {
+    const v = judge(
+      [
+        { source: 'om_ecmwf_ifs', mmh: 2.0, prob: 85, weight: 1.4 },
+        { source: 'om_ukmo_seamless', mmh: 2.0, prob: 80, weight: 1.3 },
+        { source: 'om_gfs_seamless', mmh: 0, prob: 10, weight: 0.7 },
+        { source: 'om_jma_seamless', mmh: 0, prob: null, weight: 0.6 },
+      ],
+      noRadar,
+    );
+    expect(v.level).toBe('rain');
+    expect(v.expectedMmh).toBe(2);
+    expect(v.rainChance).toBeGreaterThan(60);
+  });
+
+  it('keeps 3-of-7 wet models at possible even when light models have high prob (dots match verdict)', () => {
+    const v = judge(
+      [
+        { source: 'om_ecmwf_ifs', mmh: 0.5, prob: 98, weight: 1.4 },
+        { source: 'om_ukmo_seamless', mmh: 11.2, prob: 89, weight: 1.0 },
+        { source: 'om_ecmwf_aifs025_single', mmh: 1.5, prob: 100, weight: 0.65 },
+        { source: 'om_icon_seamless', mmh: 1.3, prob: 75, weight: 1.1 },
+        { source: 'om_gfs_seamless', mmh: 0.8, prob: 98, weight: 1.0 },
+        { source: 'om_jma_seamless', mmh: 0.65, prob: null, weight: 0.7 },
+        { source: 'metno', mmh: 0, prob: null, weight: 1.1 },
+      ],
+      noRadar,
+    );
+    expect(v.level).toBe('possible');
+  });
+
+  it('imminent intense radar overrides dry NWP straight to heavy and clear radar overrides rain to dry', () => {
+    const downpour = judge(votes(0, 0, 0, 0, 0), {
+      wet: true,
+      withinWindow: true,
+      nowcast: {
+        leadMin: 15,
+        observedMmh: 0,
+        advectedMmh: 12,
+        peakMmh: 18,
+        hitCoverage: 0.7,
+        confidence: 0.75,
+        upstreamClear: false,
+        areaClear: false,
+        recentWet: false,
+        motion: null,
+      },
+    });
+    expect(downpour.level).toBe('heavy');
+    expect(downpour.radarOverrode).toBe(true);
+    expect(downpour.expectedMmh).toBeGreaterThan(6);
+
+    const clearFast = judge(votes(2, 2, 2, 2, 2), {
+      wet: false,
+      withinWindow: true,
+      nowcast: {
+        leadMin: 15,
+        observedMmh: 0,
+        advectedMmh: 0,
+        peakMmh: 0,
+        hitCoverage: 0,
+        confidence: 0.7,
+        upstreamClear: true,
+        areaClear: true,
+        recentWet: true,
+        motion: null,
+      },
+    });
+    expect(clearFast.level).toBe('dry');
+    expect(clearFast.radarLowered).toBe(true);
+    expect(clearFast.radarOverrode).toBe(true);
+    expect(clearFast.justEnded).toBe(true);
   });
 });

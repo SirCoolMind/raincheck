@@ -1,7 +1,9 @@
-// RainViewer: radar frame index + point sampling from a 256px tile (alpha > 0 = echo).
+// RainViewer: radar frame index + point sampling + stitched reflectivity field & 2h history (clutter-filtered).
 import { ENDPOINTS } from '../config';
-import { tileFor } from '../core/geo';
-import type { LatLon, RadarDetail, RadarFrame, RadarIndex, RadarSample, SourceHealth } from '../core/types';
+import { globalPixelFor, kmPerZoomPx, tileFor } from '../core/geo';
+import { estimateMotion } from '../core/nowcast';
+import { RAIN_ECHO_MIN_DBZ, rgbaToDbz, rgbaToMmh } from '../core/radarDbz';
+import type { LatLon, RadarDetail, RadarField, RadarFrame, RadarIndex, RadarSample, SourceHealth } from '../core/types';
 import { cachedReason, errReason, fetchViaProxyOrDirect, type FetchTune } from './http';
 
 /** The free tier caps tile zoom at 7. */
@@ -93,8 +95,11 @@ export async function sampleRadar(index: RadarIndex, points: LatLon[], loadImage
       if (!img) return null;
       const px = Math.min(img.width - 1, Math.max(0, Math.round((t.px / 256) * img.width - 0.5)));
       const py = Math.min(img.height - 1, Math.max(0, Math.round((t.py / 256) * img.height - 0.5)));
-      const a = img.data[(py * img.width + px) * 4 + 3];
-      return a === undefined ? null : a > 0;
+      const off = (py * img.width + px) * 4;
+      const a = img.data[off + 3];
+      if (a === undefined) return null;
+      const dbz = rgbaToDbz(img.data[off] ?? 0, img.data[off + 1] ?? 0, img.data[off + 2] ?? 0, a);
+      return dbz !== null && dbz >= RAIN_ECHO_MIN_DBZ;
     }),
   );
 }
@@ -127,7 +132,7 @@ export async function sampleRadarDetail(index: RadarIndex, points: LatLon[], loa
     if (!cache.has(url)) cache.set(url, loadImage(url).catch(() => null));
     return cache.get(url)!;
   };
-  // true = echo in the box, false = none, null = unreadable
+  // true = real rain echo (>= 15 dBZ) in the box, false = none, null = unreadable
   const boxWet = (img: ImageLike | null, t: { px: number; py: number }): boolean | null => {
     if (!img) return null;
     const s = img.width / 256;
@@ -136,7 +141,9 @@ export async function sampleRadarDetail(index: RadarIndex, points: LatLon[], loa
     const cy = Math.round(t.py * s);
     for (let y = Math.max(0, cy - r); y <= Math.min(img.height - 1, cy + r); y++) {
       for (let x = Math.max(0, cx - r); x <= Math.min(img.width - 1, cx + r); x++) {
-        if ((img.data[(y * img.width + x) * 4 + 3] ?? 0) > 0) return true;
+        const off = (y * img.width + x) * 4;
+        const dbz = rgbaToDbz(img.data[off] ?? 0, img.data[off + 1] ?? 0, img.data[off + 2] ?? 0, img.data[off + 3] ?? 0);
+        if (dbz !== null && dbz >= RAIN_ECHO_MIN_DBZ) return true;
       }
     }
     return false;
@@ -190,7 +197,9 @@ export async function radarCoverage(index: RadarIndex, points: LatLon[], loadIma
             const ix = Math.min(img.width - 1, Math.floor(px * k));
             const iy = Math.min(img.height - 1, Math.floor(py * k));
             all++;
-            if ((img.data[(iy * img.width + ix) * 4 + 3] ?? 0) > 0) wet++;
+            const off = (iy * img.width + ix) * 4;
+            const dbz = rgbaToDbz(img.data[off] ?? 0, img.data[off + 1] ?? 0, img.data[off + 2] ?? 0, img.data[off + 3] ?? 0);
+            if (dbz !== null && dbz >= RAIN_ECHO_MIN_DBZ) wet++;
           }
         }
       }
@@ -202,7 +211,175 @@ export async function radarCoverage(index: RadarIndex, points: LatLon[], loadIma
 // Radar frame tile URLs are immutable (the frame time is in the path), so remember the pixels:
 // re-loads, preset switches and auto-refresh reuse them instead of downloading again.
 const tileMemo = new Map<string, Promise<ImageLike | null>>();
-const TILE_MEMO_MAX = 64; // 13 frames × up to 4 tiles around a route, plus the point samples
+const TILE_MEMO_MAX = 96; // 13 frames × up to 4-6 tiles around a route, plus point samples
+
+function stitchGrid(
+  tiles: { x: number; y: number; img: ImageLike }[],
+  minTileX: number,
+  minTileY: number,
+  tilesX: number,
+  tilesY: number,
+): Float32Array {
+  const width = tilesX * 256;
+  const height = tilesY * 256;
+  const grid = new Float32Array(width * height);
+  for (const t of tiles) {
+    const ox = (t.x - minTileX) * 256;
+    const oy = (t.y - minTileY) * 256;
+    const { img } = t;
+    const kx = img.width / 256;
+    const ky = img.height / 256;
+    for (let py = 0; py < 256; py++) {
+      const iy = Math.min(img.height - 1, Math.floor(py * ky));
+      const dstRow = (oy + py) * width + ox;
+      const srcRow = iy * img.width;
+      for (let px = 0; px < 256; px++) {
+        const ix = Math.min(img.width - 1, Math.floor(px * kx));
+        const off = (srcRow + ix) * 4;
+        const a = img.data[off + 3] ?? 0;
+        if (a < 20) continue;
+        grid[dstRow + px] = rgbaToMmh(img.data[off] ?? 0, img.data[off + 1] ?? 0, img.data[off + 2] ?? 0, a);
+      }
+    }
+  }
+  return grid;
+}
+
+function pointBoxMmh(img: ImageLike | null, px: number, py: number, radiusPx = 2): number | null {
+  if (!img) return null;
+  const s = img.width / 256;
+  const r = Math.max(1, Math.round(radiusPx * s));
+  const cx = Math.round(px * s);
+  const cy = Math.round(py * s);
+  const wet: number[] = [];
+  for (let y = Math.max(0, cy - r); y <= Math.min(img.height - 1, cy + r); y++) {
+    for (let x = Math.max(0, cx - r); x <= Math.min(img.width - 1, cx + r); x++) {
+      const off = (y * img.width + x) * 4;
+      const a = img.data[off + 3] ?? 0;
+      if (a < 20) continue;
+      const mmh = rgbaToMmh(img.data[off] ?? 0, img.data[off + 1] ?? 0, img.data[off + 2] ?? 0, a);
+      if (mmh >= 0.3) wet.push(mmh);
+    }
+  }
+  if (wet.length <= 1) return 0; // ignore isolated 1-pixel radar speckle
+  wet.sort((a, b) => a - b);
+  return wet[Math.floor(wet.length * 0.75)]!;
+}
+
+/**
+ * Build a stitched zoom-7 radar mm/h field around `points`, compute optical-flow storm motion from the
+ * latest 2–4 observed frames, and extract 2h per-point observed rain history for online model calibration.
+ */
+export async function buildRadarField(
+  index: RadarIndex,
+  points: LatLon[],
+  loadImage: ImageLoader,
+): Promise<RadarField | null> {
+  if (!points.length) return null;
+  const past = index.frames.filter((f) => f.kind === 'past');
+  const latest = past[past.length - 1];
+  if (!latest) return null;
+
+  const lats = points.map((p) => p.lat);
+  const lons = points.map((p) => p.lon);
+  const minLat = Math.min(...lats);
+  const maxLat = Math.max(...lats);
+  const minLon = Math.min(...lons);
+  const maxLon = Math.max(...lons);
+  const midLat = (minLat + maxLat) / 2;
+
+  let nw = tileFor({ lat: maxLat + 0.55, lon: minLon - 0.55 }, MAX_ZOOM);
+  let se = tileFor({ lat: minLat - 0.55, lon: maxLon + 0.55 }, MAX_ZOOM);
+  if ((se.x - nw.x + 1) * (se.y - nw.y + 1) > 9) {
+    nw = tileFor({ lat: maxLat + 0.3, lon: minLon - 0.3 }, MAX_ZOOM);
+    se = tileFor({ lat: minLat - 0.3, lon: maxLon + 0.3 }, MAX_ZOOM);
+  }
+  const tilesX = se.x - nw.x + 1;
+  const tilesY = se.y - nw.y + 1;
+  if (tilesX <= 0 || tilesY <= 0 || tilesX * tilesY > 12) return null;
+
+  const coords: { x: number; y: number }[] = [];
+  for (let y = nw.y; y <= se.y; y++) {
+    for (let x = nw.x; x <= se.x; x++) coords.push({ x, y });
+  }
+
+  const recentFrames = past.slice(-4);
+  const grids: { timeMs: number; grid: Float32Array }[] = [];
+  for (const frame of recentFrames) {
+    const imgs = await Promise.all(
+      coords.map(async (c) => ({
+        x: c.x,
+        y: c.y,
+        img: await loadImage(tileUrl(index.host, frame, MAX_ZOOM, c.x, c.y)).catch(() => null),
+      })),
+    );
+    if (imgs.some((t) => !t.img)) {
+      if (frame === latest) return null;
+      continue;
+    }
+    grids.push({
+      timeMs: frame.time,
+      grid: stitchGrid(imgs as { x: number; y: number; img: ImageLike }[], nw.x, nw.y, tilesX, tilesY),
+    });
+  }
+  if (!grids.length) return null;
+
+  const latestGrid = grids[grids.length - 1]!.grid;
+  const width = tilesX * 256;
+  const height = tilesY * 256;
+  const originX = nw.x * 256;
+  const originY = nw.y * 256;
+  const kmPerPx = kmPerZoomPx(midLat, MAX_ZOOM);
+  const motion = estimateMotion(grids, width, height, kmPerPx);
+
+  // Area clear check (~28 km around route) directly from the clutter-filtered mm/h grid
+  const anw = globalPixelFor({ lat: maxLat + AREA_PAD_DEG, lon: minLon - AREA_PAD_DEG }, MAX_ZOOM);
+  const ase = globalPixelFor({ lat: minLat - AREA_PAD_DEG, lon: maxLon + AREA_PAD_DEG }, MAX_ZOOM);
+  const ax0 = Math.max(0, Math.floor(anw.x) - originX);
+  const ay0 = Math.max(0, Math.floor(anw.y) - originY);
+  const ax1 = Math.min(width - 1, Math.ceil(ase.x) - originX);
+  const ay1 = Math.min(height - 1, Math.ceil(ase.y) - originY);
+  let areaWet = 0;
+  let areaAll = 0;
+  for (let y = ay0; y <= ay1; y += 2) {
+    const row = y * width;
+    for (let x = ax0; x <= ax1; x += 2) {
+      areaAll++;
+      if (latestGrid[row + x]! >= 0.4) areaWet++;
+    }
+  }
+  const areaWetShare = areaAll > 0 ? areaWet / areaAll : 0;
+
+  // 2h per-stretch radar history for online model calibration
+  const ptRefs = points.map((p) => tileFor(p, MAX_ZOOM));
+  const calibFrames = past.filter((f) => f.time >= latest.time - 120 * MIN_MS);
+  const history = await Promise.all(
+    calibFrames.map(async (frame) => {
+      const stretchMmh = await Promise.all(
+        ptRefs.map(async (t) => {
+          const img = await loadImage(tileUrl(index.host, frame, MAX_ZOOM, t.x, t.y)).catch(() => null);
+          return pointBoxMmh(img, t.px, t.py, 2) ?? 0;
+        }),
+      );
+      return { timeMs: frame.time, stretchMmh };
+    }),
+  );
+
+  return {
+    zoom: MAX_ZOOM,
+    originX,
+    originY,
+    width,
+    height,
+    mmh: latestGrid,
+    frameMs: latest.time,
+    kmPerPx,
+    motion,
+    areaWetShare,
+    areaClear: areaWetShare < AREA_CLEAR_MAX_SHARE,
+    history,
+  };
+}
 
 /** Browser loader: fetch → bitmap → canvas pixels. Null on any error (CORS / tainted canvas). */
 export const browserImageLoader: ImageLoader = (url) => {

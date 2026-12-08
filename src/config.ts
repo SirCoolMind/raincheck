@@ -91,9 +91,22 @@ export const ENDPOINTS = {
 
 // No 'best_match': it is built from these same models (mostly ECMWF here), so it would be a second vote for one model.
 export const OPEN_METEO_MODELS = [
-  'ecmwf_ifs025',
-  'gfs_seamless',
+  'ecmwf_ifs',
+  'ukmo_seamless',
+  'ecmwf_aifs025_single',
   'icon_seamless',
+  'gfs_seamless',
   'jma_seamless',
 ] as const;
 export type OpenMeteoModel = (typeof OPEN_METEO_MODELS)[number];
+
+/** Prior voting weights by native spatial/temporal resolution and tropical convective skill. */
+export const SOURCE_PRIOR_WEIGHTS: Record<`om_${OpenMeteoModel}` | 'metno', number> = {
+  om_ecmwf_ifs: 1.4,
+  om_icon_seamless: 1.1,
+  metno: 1.1,
+  om_gfs_seamless: 1.0,
+  om_ukmo_seamless: 1.0,
+  om_jma_seamless: 0.7,
+  om_ecmwf_aifs025_single: 0.65,
+};

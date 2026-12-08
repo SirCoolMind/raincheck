@@ -14,7 +14,7 @@ export const TEST_NOW = '2026-11-20T07:00:00+08:00';
 export const TEST_DAY = '2026-11-20';
 const DAY0 = Date.parse(`${TEST_DAY}T00:00:00+08:00`);
 const MIN = 60_000;
-export const MODELS = ['ecmwf_ifs025', 'gfs_seamless', 'icon_seamless', 'jma_seamless'];
+export const MODELS = ['ecmwf_ifs', 'ukmo_seamless', 'ecmwf_aifs025_single', 'icon_seamless', 'gfs_seamless', 'jma_seamless'];
 
 // ───────────── scenarios: mmh(lat, lon, ms, model) → mm/h. model = an Open-Meteo model id or 'metno'. ─────────────
 const LATE_RAIN_FROM = Date.parse(`${TEST_DAY}T08:00:00+08:00`);
@@ -29,6 +29,8 @@ export const SCENARIOS = {
       model !== 'gfs_seamless' && lat >= 2.97 && lat <= 3.06 && ms >= DAY0 + 465 * MIN && ms < DAY0 + 510 * MIN ? 2.0 : 0,
   },
   lateRain: { name: 'lateRain', mmh: (_lat, _lon, ms) => (ms >= LATE_RAIN_FROM ? 3.0 : 0) },
+  // Dry NWP, but a real 40 dBZ storm cell moves east at ~22 km/h toward MEX (~07:53 MYT)
+  movingStorm: { name: 'movingStorm', mmh: () => 0, movingStorm: true },
 };
 
 // ───────────── PNG tiles ─────────────
@@ -72,6 +74,48 @@ function makePng(size, rgba) {
 }
 const PNG_CLEAR = makePng(256, [0, 0, 0, 0]);
 const PNG_WET = makePng(256, [40, 120, 255, 255]);
+
+// MEX (3.00°N, 101.68°E) global pixel at z=7: fx = 100.15289 -> gx = 25639, fy = 62.93314 -> gy = 16111
+const MEX_GX = 25639;
+const MEX_GY = 16111;
+function makeStormTile(z, tx, ty, frameIdx) {
+  if (z !== 7) return PNG_CLEAR;
+  const cx = MEX_GX - 16 + (frameIdx - 12) * 3;
+  const cy = MEX_GY;
+  const ox = tx * 256;
+  const oy = ty * 256;
+  const r = 8;
+  if (cx + r < ox || cx - r >= ox + 256 || cy + r < oy || cy - r >= oy + 256) return PNG_CLEAR;
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(256, 0);
+  ihdr.writeUInt32BE(256, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  const raw = Buffer.alloc(256 * (1 + 256 * 4));
+  for (let py = 0; py < 256; py++) {
+    const gy = oy + py;
+    const rowOff = py * (1 + 256 * 4);
+    if (Math.abs(gy - cy) > r) continue;
+    for (let px = 0; px < 256; px++) {
+      const gx = ox + px;
+      const d = Math.hypot(gx - cx, gy - cy);
+      if (d <= r) {
+        const off = rowOff + 1 + px * 4;
+        // Universal Blue 40 dBZ (#ffaa00ff) core
+        raw[off] = 0xff;
+        raw[off + 1] = 0xaa;
+        raw[off + 2] = 0x00;
+        raw[off + 3] = 0xff;
+      }
+    }
+  }
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', deflateSync(raw)),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
 
 // ───────────── generators ─────────────
 const pad = (n) => String(n).padStart(2, '0');
@@ -244,10 +288,25 @@ export async function installMocks(page, scenario, opts = {}) {
       ctl.counts.rainviewer++;
       ctl.counts.weather++;
       if (failed('radar')) return err(route);
+      if (scenario.movingStorm) {
+        const tEnd = Math.floor(Date.parse(TEST_NOW) / 1000);
+        const past = Array.from({ length: 13 }, (_, k) => ({
+          time: tEnd - (12 - k) * 600,
+          path: `/v2/radar/ms_${k}`,
+        }));
+        return json(route, { version: '2.0', generated: tEnd, host: 'https://tilecache.rainviewer.com', radar: { past, nowcast: [] } });
+      }
       return json(route, fixtures.radar);
     }
     if (host === 'tilecache.rainviewer.com') {
       ctl.counts.tiles++;
+      if (scenario.movingStorm) {
+        const m = /\/ms_(\d+)\/\d+\/(\d+)\/(\d+)\/(\d+)\//.exec(u.pathname);
+        if (m) {
+          const [, fi, z, tx, ty] = m.map(Number);
+          return route.fulfill({ status: 200, contentType: 'image/png', headers: cors, body: makeStormTile(z, tx, ty, fi) });
+        }
+      }
       return route.fulfill({ status: 200, contentType: 'image/png', headers: cors, body: scenario.radarWet ? PNG_WET : PNG_CLEAR });
     }
     if (host === 'nominatim.openstreetmap.org') return json(route, fixtures.nominatim);

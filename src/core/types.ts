@@ -103,6 +103,67 @@ export interface RadarDetail {
   areaClear?: boolean | null;
 }
 
+export interface StormMotion {
+  /** Displacement per 10 min in zoom-7 pixels (+x east, +y south). */
+  vxPx: number;
+  vyPx: number;
+  /** Ground speed in km/h. */
+  speedKmh: number;
+  /** Direction storm is moving TOWARD in degrees (0=N, 90=E, 180=S, 270=W). */
+  bearingDeg: number;
+  /** Cross-correlation quality 0..1 (>= 0.35 = reliable track). */
+  correlation: number;
+  /** True when enough echo mass and correlation exist to trust motion vector. */
+  tracked: boolean;
+  /** Echo mass ratio over last ~20 min (> 1.20 intensifying, < 0.80 weakening). */
+  trend: number;
+  trendLabel: 'intensifying' | 'steady' | 'weakening';
+}
+
+export interface RadarField {
+  zoom: number;
+  /** Top-left global pixel coordinate of grid[0,0]. */
+  originX: number;
+  originY: number;
+  width: number;
+  height: number;
+  /** Latest frame rain rates in mm/h (row-major, length = width * height). */
+  mmh: Float32Array;
+  /** Latest frame timestamp (epoch ms). */
+  frameMs: number;
+  /** Kilometres per zoom-7 pixel at route latitude. */
+  kmPerPx: number;
+  motion: StormMotion;
+  /** Share of pixels within ~28 km of route with real rain (>= 0.4 mm/h). */
+  areaWetShare: number;
+  areaClear: boolean;
+  /** Past 2h per-stretch observed radar mm/h snapshots for online model calibration. */
+  history: { timeMs: number; stretchMmh: number[] }[];
+}
+
+export interface RadarNowcast {
+  /** Lead time in minutes: etaMidMs - frameMs. */
+  leadMin: number;
+  /** Observed mm/h at the stretch right now (latest frame). */
+  observedMmh: number;
+  /** Advected rain rate (mm/h) expected at etaMidMs from upstream uncertainty cone. */
+  advectedMmh: number;
+  /** Peak core mm/h inside the upstream uncertainty cone. */
+  peakMmh: number;
+  /** Fraction of cone pixels with real rain (>= 0.4 mm/h), 0..1. */
+  hitCoverage: number;
+  /** Blending confidence 0..1 (decays with leadMin and depends on tracking quality). */
+  confidence: number;
+  /** True if upstream cone is completely clear. */
+  upstreamClear: boolean;
+  /** True if route area (~28 km) is completely clear. */
+  areaClear: boolean;
+  /** True if stretch had rain in the past hour and is clear now. */
+  recentWet: boolean;
+  /** Motion summary when tracked. */
+  motion: StormMotion | null;
+}
+
 // ───────────── MET Malaysia ─────────────
 export interface MetMyForecast {
   district: District;
@@ -129,15 +190,19 @@ export interface Vote {
   source: SourceId;
   mmh: number | null;
   prob: number | null;
+  weight?: number;
+  skill?: number;
 }
 
 export interface Verdict {
   level: Level;
-  /** Level before any radar bump. */
+  /** Level before any radar bump or lowering. */
   baseLevel: Level;
   radarBumped: boolean;
-  /** Lowered one level because the radar is clear there now (ETA within RADAR_CLEAR_WINDOW_MIN). */
+  /** Lowered one or more levels because the radar / upstream cone is clear. */
   radarLowered?: boolean;
+  /** Radar overrode the base NWP level by >= 2 steps (e.g. Dry→Rain or Rain→Dry). */
+  radarOverrode?: boolean;
   /** Radar is clear now but showed rain there in the last hour: roads may still be wet. */
   justEnded?: boolean;
   /** Sources supporting the verdict's claim (dry→dry count; possible/rain→wet count; heavy→heavy count). */
@@ -145,6 +210,11 @@ export interface Verdict {
   /** Sources that returned a value. */
   total: number;
   maxMmh: number | null;
+  /** Fused expected rain rate (mm/h) from weighted NWP + advected radar. */
+  expectedMmh?: number | null;
+  /** Calibrated probability of rain (0–100%). */
+  rainChance?: number | null;
+  nowcast?: RadarNowcast | null;
   votes: Vote[];
 }
 
@@ -175,12 +245,18 @@ export interface Summary {
   /** Agreement for the headline window (or whole trip when dry). */
   agree: number;
   total: number;
+  /** Calibrated probability of rain (0–100%) for the headline stretch (or trip peak when dry). */
+  rainChance?: number | null;
 }
 
 export interface DepartureRow {
   departMs: number;
   /** Wet minutes: rain/heavy stretch minutes + 0.5 × possible minutes. */
   wetMin: number;
+  /** Heavy-rain minutes (for breaking ties among equal wetMin departures). */
+  heavyMin?: number;
+  /** Rain-intensity-weighted exposure (mm/h * min) for fine tie-breaking. */
+  riskScore?: number;
   hasData: boolean;
   levels: Level[];
 }

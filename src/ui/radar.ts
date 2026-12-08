@@ -26,7 +26,7 @@ export function mountRadar(root: HTMLElement, store: Store, map: RouteMap, onFra
   const status = el('p', { class: 'radar-status', id: 'radar-status', 'aria-live': 'polite', hidden: true });
   const note = el('p', {
     class: 'note',
-    text: 'Radar shows rain that has already fallen. The coloured route is the forecast for when you get there. Within 90 min of your ETA, rain on radar raises a stretch one level.',
+    text: 'Radar shows rain already falling (clutter filtered). Within 90 min of your ETA, RainCheck tracks storm motion and projects echoes along your route.',
   });
   const radarCtl = el('div', { class: 'radar-ctl' }, play, time, frames, el('label', { class: 'range-row', for: 'radar-op' }, 'Opacity', op, opv));
   root.append(h, radarCtl, status);
@@ -144,9 +144,14 @@ export function mountRadar(root: HTMLElement, store: Store, map: RouteMap, onFra
       status.append(icon('dry', 16), 'No rain on radar within about 50 km of your route in the last 2 hours, so the map stays clear.');
     } else {
       const last = known[known.length - 1]!;
+      const m = store.get().radarField?.motion;
+      const motionStr =
+        m?.tracked && m.speedKmh >= 6
+          ? ` Storm moving ${compassToward(m.bearingDeg)} at ${Math.round(m.speedKmh)} km/h${m.trendLabel !== 'steady' ? ` (${m.trendLabel})` : ''}.`
+          : '';
       status.append(
         icon('rain', 16),
-        last > 0.002 ? `Rain on radar near your route now (${pct(last)} of the area).` : `Rain near your route in ${wetFrames} of ${known.length} frames, none in the latest.`,
+        (last > 0.002 ? `Rain on radar near your route now (${pct(last)} of the area).` : `Rain near your route in ${wetFrames} of ${known.length} frames, none in the latest.`) + motionStr,
       );
     }
   };
@@ -203,6 +208,7 @@ export function mountRadar(root: HTMLElement, store: Store, map: RouteMap, onFra
   };
   setPlaying(false);
   on(store, ['radar'], render);
+  on(store, ['radarField'], setStatus, false);
   on(store, ['route'], measure, false);
   on(store, ['phase'], () => {
     if (n()) return;
@@ -219,4 +225,9 @@ function whenIdle(cb: () => void): void {
 
 function pct(c: number): string {
   return c < 0.01 ? 'under 1%' : `${Math.round(c * 100)}%`;
+}
+
+const COMPASS = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'];
+function compassToward(deg: number): string {
+  return COMPASS[Math.round((((deg % 360) + 360) % 360) / 45) % 8]!;
 }

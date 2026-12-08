@@ -4,12 +4,21 @@ import type { LatLon, PointSeries, SourceHealth, SourceResult } from '../core/ty
 import { cachedReason, errReason, fetchViaProxyOrDirect } from './http';
 
 const LABELS: Record<OpenMeteoModel, string> = {
-  ecmwf_ifs025: 'ECMWF IFS 0.25°',
-  gfs_seamless: 'GFS',
+  ecmwf_ifs: 'ECMWF IFS 9 km',
+  ukmo_seamless: 'UK Met Office',
+  ecmwf_aifs025_single: 'ECMWF AIFS (AI)',
   icon_seamless: 'ICON',
+  gfs_seamless: 'GFS',
   jma_seamless: 'JMA',
 };
-const RES_15 = '15-min (interpolated from hourly in Malaysia)';
+const RESOLUTIONS: Record<OpenMeteoModel, string> = {
+  ecmwf_ifs: '9 km · hourly (15-min interp)',
+  ukmo_seamless: '10 km · hourly (15-min interp)',
+  ecmwf_aifs025_single: 'AI · 6-hourly (15-min interp)',
+  icon_seamless: '13 km · hourly (15-min interp)',
+  gfs_seamless: 'hourly (15-min interp)',
+  jma_seamless: '3-hourly (15-min interp)',
+};
 const RES_60 = 'hourly';
 const TTL_MS = 15 * 60 * 1000;
 
@@ -67,7 +76,7 @@ function failedAll(points: LatLon[], reason: string): SourceResult[] {
   return OPEN_METEO_MODELS.map((m) => ({
     id: `om_${m}` as const,
     label: LABELS[m],
-    resolution: RES_15,
+    resolution: RESOLUTIONS[m],
     health: { id: `om_${m}` as const, label: LABELS[m], state: 'failed', reason, fetchedAt: null } satisfies SourceHealth,
     series: points.map(() => null),
   }));
@@ -96,7 +105,7 @@ export function parseOpenMeteo(json: unknown, points: LatLon[], health: { stale:
     return {
       id,
       label: LABELS[m],
-      resolution: allHourly ? RES_60 : RES_15,
+      resolution: allHourly ? RES_60 : RESOLUTIONS[m],
       health: { id, label: LABELS[m], state, reason, fetchedAt: got ? health.fetchedAt : null, via: health.stale ? 'cache' : health.via === 'proxy' ? 'proxy' : 'direct' },
       series,
     };

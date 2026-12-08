@@ -1,14 +1,18 @@
 // Minimal observable store. UI modules subscribe and render; only the controller (main.ts) writes.
 import type { PresetId, Waypoint } from './config';
 import type { Trip, TripsState } from './core/trips';
+import type { ModelSkill } from './core/calibration';
 import type {
   DepartureRow,
   MetMyForecast,
   MetMyWarning,
+  RadarField,
   RadarIndex,
-  RadarDetail, RadarSample,
+  RadarDetail,
+  RadarSample,
   RouteData,
   SourceHealth,
+  SourceId,
   SourceResult,
   Stretch,
   StretchEval,
@@ -48,6 +52,10 @@ export interface AppState {
   radarSamples: RadarSample[] | null;
   /** Clear-now / rained-recently per stretch, from the same frames (same 30-min freshness rule). */
   radarDetail: RadarDetail[] | null;
+  /** Stitched clutter-filtered reflectivity grid + optical-flow motion + 2h history (in-memory). */
+  radarField: RadarField | null;
+  /** Online 2h radar skill calibration per voting model. */
+  modelSkills: Map<SourceId, ModelSkill> | null;
   /** Time of the radar frame the samples came from (samples older than 30 min are ignored). */
   radarSampleMs: number | null;
   metmy: { forecasts: MetMyForecast[]; warnings: MetMyWarning[] } | null;

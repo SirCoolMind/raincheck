@@ -31,7 +31,7 @@ export function mountAnswer(root: HTMLElement, store: Store, onRetry: () => void
       setText(sentence, 'Checking the drive…');
       detail.className = 'answer-detail skel';
       setText(detail, 'Loading route and forecasts');
-      meta.append(el('span', { class: 'skel', text: 'sources 0/5 · updated' }));
+      meta.append(el('span', { class: 'skel', text: 'sources 0/7 · updated' }));
       root.setAttribute('aria-busy', 'true');
       return;
     }
@@ -82,6 +82,9 @@ export function mountAnswer(root: HTMLElement, store: Store, onRetry: () => void
       // Weather voters that failed outright: say so in the first viewport, never hide it inside n/n.
       if (down > 0) meta.append(el('span', { class: 'badge warn' }, icon('warning', 14), `${down} source${down > 1 ? 's' : ''} down`));
     }
+    if (typeof sum.rainChance === 'number' && sum.total > 0) {
+      meta.append(el('span', { class: 'ago', text: `${sum.rainChance}% chance` }));
+    }
     if (s.offline || s.fromStore) {
       const age = s.fetchedAt ? Math.max(0, Math.round((Date.now() - s.fetchedAt) / 60000)) : null;
       meta.append(
@@ -114,7 +117,7 @@ export function mountAnswer(root: HTMLElement, store: Store, onRetry: () => void
     clear(warn);
     const now = Date.now();
     const active = (s.metmy?.warnings ?? []).filter((w) => {
-      const to = Date.parse(w.validTo);
+      const to = Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(w.validTo) ? w.validTo : `${w.validTo}+08:00`);
       return Number.isNaN(to) || to >= now;
     });
     if (!active.length) {
@@ -140,7 +143,7 @@ export function mountAnswer(root: HTMLElement, store: Store, onRetry: () => void
   on(store, ['metmy'], renderWarn);
   // Keep "updated N min ago" honest.
   setInterval(() => {
-    const ago = root.querySelector<HTMLElement>('.ago');
+    const ago = root.querySelector<HTMLElement>('[data-ago]');
     const t = Number(ago?.dataset.ago);
     if (ago && t) setText(ago, `Updated ${formatAgo(t, Date.now())}`);
   }, 30_000);

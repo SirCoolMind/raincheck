@@ -28,7 +28,7 @@ test.describe('RainCheck e2e', () => {
     expect((await snap(page)).level).toBe('rain');
   });
 
-  test('2 tapping a stretch selects it and opens the detail with 5 source rows', async ({ page }) => {
+  test('2 tapping a stretch selects it and opens the detail with 7 source rows', async ({ page }) => {
     await openApp(page, SCENARIOS.rainAtMex);
     const idx = await firstWetIdx(page);
     const cell = page.locator(`#strip .cell[data-idx="${idx}"]`);
@@ -38,10 +38,10 @@ test.describe('RainCheck e2e', () => {
     const detail = page.locator('#detail');
     await expect(detail).toBeVisible();
     const rows = detail.locator('table.vals tbody tr');
-    await expect(rows).toHaveCount(6); // 5 weather voters + radar
-    for (let i = 0; i < 5; i++) await expect(rows.nth(i).locator('td').first()).toHaveText(/\d+(\.\d+)?\s*mm\/h|\d/);
+    await expect(rows).toHaveCount(8); // 7 weather voters + radar
+    for (let i = 0; i < 7; i++) await expect(rows.nth(i).locator('td').first()).toHaveText(/\d+(\.\d+)?\s*mm\/h|\d/);
     await expect(rows.nth(0)).toContainText(/ECMWF IFS/);
-    await expect(rows.nth(4)).toContainText(/MET Norway/);
+    await expect(rows.nth(6)).toContainText(/MET Norway/);
     expect((await snap(page)).selected).toBe(idx);
     // tapping again deselects
     await cell.click();
@@ -170,11 +170,12 @@ test.describe('RainCheck e2e', () => {
     test.skip(!isDesktop(page), 'marker dragging with a mouse is only reliable on the desktop layout (the sheet covers the map on phones)');
     const ctl = await openApp(page, SCENARIOS.rainAtMex);
     const defaults = (await snap(page)).waypoints.map((w) => [w.lat, w.lon]);
+    await page.locator('#map[data-loaded="1"]').waitFor({ timeout: 15_000 });
     await page.locator('#edit-route').click();
     const mk = page.locator('.mk');
     await expect(mk.first()).toBeVisible({ timeout: 15_000 });
     await expect(page.locator('.mk.editing').first()).toBeVisible();
-    await settle(page, 1500); // let the map's fit-to-route animation finish so the marker holds still
+    await settle(page, 600); // let any final layout settle before dragging
     const osrmBefore = ctl.counts.osrm;
     const box = (await mk.first().boundingBox())!;
     const x = box.x + box.width / 2;
@@ -400,6 +401,7 @@ test.describe('RainCheck e2e', () => {
     await page.waitForFunction((n) => (window as any).__raincheck().stops.length === n, before);
   });
   test('19 feedback popup: sum check, validation, server error, then sends', async ({ page }) => {
+    test.slow(); // full map load + multiple challenge rounds + axe audit
     await openApp(page, SCENARIOS.rainAtMex);
     let posts = 0;
     let last: any = null;
@@ -441,5 +443,31 @@ test.describe('RainCheck e2e', () => {
     expect(last).toMatchObject({ kind: 'problem', message: 'Radar froze on frame 3', email: '', website: '', token: 't1', answer: '44' });
     await page.locator('#fb-close-done').click();
     await expect(page.locator('#feedback')).toBeHidden();
+  });
+
+  test('20 moving radar storm is tracked via optical flow, raises verdict, and updates best time', async ({ page }) => {
+    await openApp(page, SCENARIOS.movingStorm);
+    await page.waitForFunction(() => Boolean((window as any).__raincheck().radarField?.motion?.tracked), undefined, { timeout: 10_000 });
+    const s = await page.evaluate(() => {
+      const r = (window as any).__raincheck();
+      const curRow = r.bestRows?.find((row: any) => Math.abs(row.departMs - r.departMs) < 60_000);
+      return {
+        tracked: r.radarField?.motion?.tracked,
+        speedKmh: r.radarField?.motion?.speedKmh,
+        level: r.summary?.level,
+        note: r.summary?.note,
+        bestMs: r.best?.departMs,
+        bestWetMin: r.best?.wetMin,
+        curWetMin: curRow?.wetMin,
+        departMs: r.departMs,
+      };
+    });
+    expect(s.tracked).toBe(true);
+    expect(s.speedKmh).toBeGreaterThan(10);
+    expect(['rain', 'heavy']).toContain(s.level);
+    expect(s.note).toMatch(/Storm moving east at \d+ km\/h/);
+    // Best-time scan detects a drier departure window avoiding the tracked storm
+    expect(s.bestMs).not.toBe(s.departMs);
+    expect(s.bestWetMin).toBeLessThan(s.curWetMin);
   });
 });

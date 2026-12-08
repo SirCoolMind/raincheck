@@ -101,3 +101,17 @@ export function tileFor(p: LatLon, z: number): { x: number; y: number; px: numbe
   const y = Math.floor(fy);
   return { x, y, px: Math.floor((fx - x) * 256), py: Math.floor((fy - y) * 256) };
 }
+
+/** Continuous global pixel coordinate at zoom z (256px tiles). */
+export function globalPixelFor(p: LatLon, z: number): { x: number; y: number } {
+  const n = 2 ** z;
+  const fx = ((p.lon + 180) / 360) * n;
+  const latR = rad(p.lat);
+  const fy = ((1 - Math.log(Math.tan(latR) + 1 / Math.cos(latR)) / Math.PI) / 2) * n;
+  return { x: fx * 256, y: fy * 256 };
+}
+
+/** Kilometres per pixel at latitude `lat` and Web Mercator zoom `z` (256px tiles). */
+export function kmPerZoomPx(lat: number, z: number): number {
+  return (2 * Math.PI * (R / 1000) * Math.cos(rad(lat))) / (256 * 2 ** z);
+}

@@ -73,10 +73,23 @@ function buildWindows(evals: StretchEval[]): Window[] {
   return windows;
 }
 
+const COMPASS = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'];
+function compassToward(deg: number): string {
+  return COMPASS[Math.round((((deg % 360) + 360) % 360) / 45) % 8]!;
+}
+
 /** What the radar says about the next few minutes, or '' (see RADAR_CLEAR_WINDOW_MIN). */
 export function radarNote(evals: StretchEval[]): string {
   const ended = evals.find((e) => e.verdict.justEnded);
   if (ended) return `Rain just ended near ${ended.stretch.place} – roads may be wet`;
+  const moving = evals.find(
+    (e) => e.verdict.nowcast?.motion?.tracked && e.verdict.nowcast.motion.speedKmh >= 6 && e.verdict.nowcast.advectedMmh >= 1,
+  );
+  if (moving) {
+    const m = moving.verdict.nowcast!.motion!;
+    const trend = m.trendLabel === 'intensifying' ? ' (intensifying)' : m.trendLabel === 'weakening' ? ' (weakening)' : '';
+    return `Storm moving ${compassToward(m.bearingDeg)} at ${Math.round(m.speedKmh)} km/h${trend}`;
+  }
   const cleared = evals.find((e) => e.verdict.radarLowered);
   if (cleared) return `Radar is clear near ${cleared.stretch.place} right now`;
   return '';
@@ -96,8 +109,12 @@ function summarizeForecast(evals: StretchEval[]): Summary {
       return { level: 'nodata', sentence: 'No forecast data for this trip', detail: '', windows, agree: 0, total: 0 };
     }
     let low = withData[0]!.verdict;
+    let maxChance: number | null = null;
     for (const e of withData) {
       if (e.verdict.agree / e.verdict.total < low.agree / low.total) low = e.verdict;
+      if (typeof e.verdict.rainChance === 'number') {
+        maxChance = maxChance === null ? e.verdict.rainChance : Math.max(maxChance, e.verdict.rainChance);
+      }
     }
     const range = formatRange(evals[0]!.eta.startMs, evals[n - 1]!.eta.endMs);
     const missing = n - withData.length;
@@ -108,6 +125,7 @@ function summarizeForecast(evals: StretchEval[]): Summary {
       windows,
       agree: low.agree,
       total: low.total,
+      rainChance: maxChance,
     };
   }
 
@@ -132,6 +150,7 @@ function summarizeForecast(evals: StretchEval[]): Summary {
       windows,
       agree: v.agree,
       total: v.total,
+      rainChance: v.rainChance ?? null,
     };
   }
   return {
@@ -141,5 +160,6 @@ function summarizeForecast(evals: StretchEval[]): Summary {
     windows,
     agree: v.agree,
     total: v.total,
+    rainChance: v.rainChance ?? null,
   };
 }

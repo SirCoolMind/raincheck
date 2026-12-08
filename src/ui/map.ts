@@ -153,6 +153,7 @@ export class RouteMap {
     this.map.once('load', () => {
       this.ready = true;
       this.cb.onReady();
+      this.container.dataset.loaded = '1';
     });
   }
 

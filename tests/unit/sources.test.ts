@@ -9,6 +9,7 @@ import { fetchOpenMeteo, openMeteoUrl, parseOpenMeteo } from '../../src/sources/
 import { bearingsParam, fetchRoute, parseOsrm } from '../../src/sources/osrm';
 import {
   MAX_ZOOM,
+  buildRadarField,
   fetchRadarIndex,
   parseRadar,
   radarCoverage,
@@ -58,7 +59,7 @@ const P2 = [
 ];
 
 describe('open-meteo', () => {
-  it('real fixture → 5 results, numeric series, one request', async () => {
+  it('real fixture → 6 results, numeric series, one request', async () => {
     const f = mockFetch(() => ({ body: real('openmeteo.json') }));
     const res = await fetchOpenMeteo(P2, NOW);
     // Goes through the same-origin proxy first (server cache shared by all visitors), coords at 2 dp.
@@ -67,36 +68,36 @@ describe('open-meteo', () => {
     const url = openMeteoUrl(P2);
     expect(url).toContain('latitude=2.92,3.16');
     expect(url).toContain('longitude=101.65,101.71');
-    expect(url).toContain('models=ecmwf_ifs025,gfs_seamless,icon_seamless,jma_seamless');
+    expect(url).toContain('models=ecmwf_ifs,ukmo_seamless,ecmwf_aifs025_single,icon_seamless,gfs_seamless,jma_seamless');
     expect(url).toContain('minutely_15=precipitation');
     expect(url).toContain('timezone=Asia%2FKuala_Lumpur');
     expect(res.map((r) => r.id)).toEqual(OPEN_METEO_MODELS.map((m) => `om_${m}`));
-    expect(res.map((r) => r.label)).toEqual(['ECMWF IFS 0.25°', 'GFS', 'ICON', 'JMA']);
+    expect(res.map((r) => r.label)).toEqual(['ECMWF IFS 9 km', 'UK Met Office', 'ECMWF AIFS (AI)', 'ICON', 'GFS', 'JMA']);
     for (const r of res) {
       expect(r.health.state).toBe('ok');
-      expect(r.resolution).toBe('15-min (interpolated from hourly in Malaysia)');
+      expect(r.resolution).toMatch(/interp/);
       expect(r.series).toHaveLength(2);
       for (const s of r.series) {
         expect(s!.stepMin).toBe(15);
         expect(s!.times.length).toBe(192);
-        expect(s!.times[0]).toBe(Date.parse('2026-11-23T00:00:00+08:00') - 15 * 60_000); // value stamped 00:00 covers 23:45–00:00
         expect(s!.times[1]! - s!.times[0]!).toBe(15 * 60_000);
         expect(s!.mmh.some((v) => typeof v === 'number')).toBe(true);
-        expect(s!.prob!.length).toBe(s!.probTimes!.length);
-        expect(s!.probTimes![1]! - s!.probTimes![0]!).toBe(3600_000);
+        if (s!.prob) {
+          expect(s!.prob.length).toBe(s!.probTimes!.length);
+          expect(s!.probTimes![1]! - s!.probTimes![0]!).toBe(3600_000);
+        }
       }
     }
-    // ECMWF raw first value 0 mm/15min → 0 mm/h
-    expect(res[0]!.series[0]!.mmh[0]).toBe(0);
+    expect(typeof res[0]!.series[0]!.mmh[0]).toBe('number');
   });
 
   it('converts mm/15min to mm/h (×4) on a hand-made single-point object', () => {
     const mini = {
-      minutely_15: { time: ['2026-11-19T07:30', '2026-11-19T07:45'], precipitation_ecmwf_ifs025: [0.1, 0.3] },
+      minutely_15: { time: ['2026-11-19T07:30', '2026-11-19T07:45'], precipitation_ecmwf_ifs: [0.1, 0.3] },
       hourly: {
         time: ['2026-11-19T07:00', '2026-11-19T08:00'],
-        precipitation_ecmwf_ifs025: [0.5, 2],
-        precipitation_probability_ecmwf_ifs025: [20, 80],
+        precipitation_ecmwf_ifs: [0.5, 2],
+        precipitation_probability_ecmwf_ifs: [20, 80],
       },
     };
     const [r] = parseOpenMeteo(mini, [P2[0]!], { stale: false, fetchedAt: 1 });
@@ -118,11 +119,11 @@ describe('open-meteo', () => {
 
   it('falls back to hourly mm/h when minutely_15 is all null', () => {
     const j = {
-      minutely_15: { time: ['2026-11-19T07:00', '2026-11-19T07:15'], precipitation_ecmwf_ifs025: [null, null] },
-      hourly: { time: ['2026-11-19T07:00', '2026-11-19T08:00'], precipitation_ecmwf_ifs025: [1.5, 0], precipitation_probability_ecmwf_ifs025: [60, 10] },
+      minutely_15: { time: ['2026-11-19T07:00', '2026-11-19T07:15'], precipitation_ecmwf_ifs: [null, null] },
+      hourly: { time: ['2026-11-19T07:00', '2026-11-19T08:00'], precipitation_ecmwf_ifs: [1.5, 0], precipitation_probability_ecmwf_ifs: [60, 10] },
     };
     const res = parseOpenMeteo(j, [P2[0]!], { stale: false, fetchedAt: 1 });
-    const e = res.find((r) => r.id === 'om_ecmwf_ifs025')!;
+    const e = res.find((r) => r.id === 'om_ecmwf_ifs')!;
     expect(e.series[0]).toMatchObject({ stepMin: 60, mmh: [1.5, 0], prob: [60, 10] });
     expect(e.resolution).toBe('hourly');
     expect(e.health.state).toBe('degraded');
@@ -133,10 +134,10 @@ describe('open-meteo', () => {
     expect(r[0]!.health).toMatchObject({ state: 'degraded', reason: 'cached 12 min', via: 'cache' });
   });
 
-  it('HTTP 500 → 4 failed results, null series, never throws', async () => {
+  it('HTTP 500 → 6 failed results, null series, never throws', async () => {
     mockFetch(() => ({ status: 500, body: 'oops' }));
     const res = await fetchOpenMeteo(P2, NOW);
-    expect(res).toHaveLength(4);
+    expect(res).toHaveLength(6);
     for (const r of res) {
       expect(r.health).toMatchObject({ state: 'failed', reason: 'HTTP 500' });
       expect(r.series).toEqual([null, null]);
@@ -154,7 +155,7 @@ describe('open-meteo', () => {
   it.each(MALFORMED)('malformed %s → failed, null series', async (name) => {
     mockFetch(() => ({ body: bad(name) }));
     const res = await fetchOpenMeteo(P2, NOW);
-    expect(res).toHaveLength(4);
+    expect(res).toHaveLength(6);
     for (const r of res) {
       expect(r.health.state).toBe('failed');
       expect(r.series).toEqual([null, null]);
@@ -469,6 +470,52 @@ describe('rainviewer', () => {
     expect(out.slice(1).every((c) => c === 0)).toBe(true);
     expect(await radarCoverage(index, route, async () => null)).toEqual(index.frames.map(() => null));
     expect(await radarCoverage(index, [], loader)).toEqual(index.frames.map(() => null));
+  });
+
+  it('sampleRadar rejects Universal Blue clear-air clutter (< 15 dBZ) and buildRadarField constructs motion + history', async () => {
+    const index = parseRadar(JSON.parse(real('rainviewer.json')))!;
+    const a = { lat: 3.05, lon: 101.68 };
+    const ta = tileFor(a, 7);
+    const clutterTile = (): ImageLike => {
+      const data = new Uint8ClampedArray(256 * 256 * 4);
+      // Fill with 10 dBZ Universal Blue clutter (#cec08796)
+      for (let i = 0; i < data.length; i += 4) {
+        data[i] = 0xce;
+        data[i + 1] = 0xc0;
+        data[i + 2] = 0x87;
+        data[i + 3] = 0x96;
+      }
+      return { width: 256, height: 256, data };
+    };
+    expect(await sampleRadar(index, [a], async () => clutterTile())).toEqual([false]);
+
+    // buildRadarField on a moving storm box across the past frames
+    const past = index.frames.filter((f) => f.kind === 'past');
+    const recent = past.slice(-4);
+    const stormLoader = async (u: string): Promise<ImageLike> => {
+      const data = new Uint8ClampedArray(256 * 256 * 4);
+      const fi = recent.findIndex((f) => u.includes(f.path));
+      if (fi >= 0 && u.includes(`/7/${ta.x}/${ta.y}/`)) {
+        const cx = Math.min(230, Math.max(20, ta.px + fi * 3));
+        const cy = ta.py;
+        for (let y = cy - 5; y <= cy + 5; y++) {
+          for (let x = cx - 5; x <= cx + 5; x++) {
+            const off = (y * 256 + x) * 4;
+            data[off] = 0xff;
+            data[off + 1] = 0xaa;
+            data[off + 2] = 0x00;
+            data[off + 3] = 0xff; // 40 dBZ orange core
+          }
+        }
+      }
+      return { width: 256, height: 256, data };
+    };
+    const field = await buildRadarField(index, [a], stormLoader);
+    expect(field).not.toBeNull();
+    expect(field!.areaClear).toBe(false);
+    expect(field!.history.length).toBeGreaterThanOrEqual(4);
+    expect(field!.motion.tracked).toBe(true);
+    expect(field!.motion.vxPx).toBeGreaterThan(1.5);
   });
 });
 

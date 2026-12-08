@@ -25,7 +25,7 @@ export interface MockCtl {
   urls: string[];
 }
 
-export const SCENARIOS = core.SCENARIOS as Record<'dry' | 'rainAtMex' | 'heavy' | 'lateRain', Scenario>;
+export const SCENARIOS = core.SCENARIOS as Record<'dry' | 'rainAtMex' | 'heavy' | 'lateRain' | 'movingStorm', Scenario>;
 export const TEST_NOW: string = core.TEST_NOW;
 export const installMocks = core.installMocks as (page: Page, scenario: Scenario, opts?: MockOpts) => Promise<MockCtl>;
 

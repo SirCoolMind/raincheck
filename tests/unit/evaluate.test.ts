@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { evaluateTrip, probAt, valueAt } from '../../src/core/evaluate';
+import { evaluateTrip, integratedValueAt, probAt, valueAt } from '../../src/core/evaluate';
+import { globalPixelFor, kmPerZoomPx } from '../../src/core/geo';
 import { buildStretches, parseMytLocal } from '../../src/core/timing';
-import type { PointSeries, RouteData, SourceResult } from '../../src/core/types';
+import type { PointSeries, RadarField, RouteData, SourceResult } from '../../src/core/types';
 
 const MIN = 60_000;
 const t0 = parseMytLocal('2026-11-19T07:00');
@@ -50,7 +51,7 @@ const route: RouteData = {
   legs: [],
 };
 
-function src(id: 'metno' | 'om_ecmwf_ifs025', series: (PointSeries | null)[], state: 'ok' | 'failed' = 'ok'): SourceResult {
+function src(id: 'metno' | 'om_ecmwf_ifs', series: (PointSeries | null)[], state: 'ok' | 'failed' = 'ok'): SourceResult {
   return { id, label: id, resolution: '', health: { id, label: id, state, reason: '', fetchedAt: null }, series };
 }
 
@@ -60,7 +61,7 @@ describe('evaluateTrip', () => {
   const dry: PointSeries = { times: [t0], stepMin: 60, mmh: [0] };
 
   it('votes per source incl. failed ones', () => {
-    const sources = [src('metno', [wet, wet, wet, wet]), src('om_ecmwf_ifs025', [null, null, null, null], 'failed')];
+    const sources = [src('metno', [wet, wet, wet, wet]), src('om_ecmwf_ifs', [null, null, null, null], 'failed')];
     const ev = evaluateTrip(stretches, t0, sources, null, t0);
     expect(ev).toHaveLength(4);
     expect(ev[0]!.verdict.votes).toHaveLength(2);
@@ -109,5 +110,43 @@ describe('evaluateTrip', () => {
     // now 40 min before departure: mids at +47.5 … +92.5 min
     const ev = evaluateTrip(stretches, t0, sources, [false, false, false, false], t0 - 40 * MIN, detail);
     expect(ev.map((e) => e.verdict.level)).toEqual(['possible', 'possible', 'possible', 'rain']);
+  });
+
+  it('integratedValueAt blends 15-min slot overlaps and smooths hourly transitions', () => {
+    const m15: PointSeries = { times: [t0, t0 + 15 * MIN], stepMin: 15, mmh: [0, 4] };
+    expect(integratedValueAt(m15, t0 + 10 * MIN, t0 + 20 * MIN)).toBeCloseTo(2, 3);
+
+    const hr: PointSeries = { times: [t0, t0 + 60 * MIN], stepMin: 60, mmh: [0, 4] };
+    expect(integratedValueAt(hr, t0 + 55 * MIN, t0 + 65 * MIN)).toBeCloseTo(2, 1);
+  });
+
+  it('evaluateTrip uses RadarField Lagrangian advection when fresh', () => {
+    const s1 = stretches[1]!; // mid at +22.5 min
+    const gp = globalPixelFor(s1.mid, 7);
+    const w = 64;
+    const h = 64;
+    const grid = new Float32Array(w * h);
+    const cx = 32 - 6;
+    const cy = 32;
+    for (let y = cy - 4; y <= cy + 4; y++) {
+      for (let x = cx - 4; x <= cx + 4; x++) grid[y * w + x] = 10;
+    }
+    const field: RadarField = {
+      zoom: 7,
+      originX: Math.round(gp.x) - 32,
+      originY: Math.round(gp.y) - 32,
+      width: w,
+      height: h,
+      mmh: grid,
+      frameMs: t0,
+      kmPerPx: kmPerZoomPx(3.0, 7),
+      motion: { vxPx: 2.67, vyPx: 0, speedKmh: 20, bearingDeg: 90, correlation: 0.9, tracked: true, trend: 1, trendLabel: 'steady' },
+      areaWetShare: 0.05,
+      areaClear: false,
+      history: [],
+    };
+    const ev = evaluateTrip(stretches, t0, [src('metno', [dry, dry, dry, dry])], null, t0, null, field);
+    expect(ev[1]!.verdict.level).toBe('heavy');
+    expect(ev[1]!.verdict.nowcast?.advectedMmh).toBeGreaterThan(4);
   });
 });

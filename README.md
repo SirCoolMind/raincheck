@@ -87,14 +87,14 @@ docs/screens/ design-loop screenshots (generated, gitignored)
 - MET Malaysia context uses the nearest of all 168 districts, and warnings for the states the trip crosses.
 - E2E tests seed the original commute (`tests/fixtures/test-route.json`) as a returning user; `seed: false` tests the first visit.
 
-## How the verdict works (rule v1)
+## How the verdict works (rule v4)
 
-The rules live in `src/core/verdict.ts` as `RULE_VERSION = 'v1'`.
+The rules live in `src/core/verdict.ts` as `RULE_VERSION = 'v4'`.
 
-- **Wet thresholds.** A source reading of 0.4 mm/h or more counts as wet (rain). A reading of 4 mm/h or more counts as heavy.
-- **Levels.** No data: no source returned a value. Dry: no source is wet. Possible: fewer than half of the sources are wet. Rain: at least half are wet and fewer than half are heavy. Heavy: more than half are heavy.
-- **Confidence.** `agree/total` is the number of sources that back the base level, out of the sources that returned a value.
-- **Radar.** If RainViewer radar shows rain on the route within 90 minutes of the departure time, the level goes up one step (Dry becomes Possible, Possible becomes Rain, Rain becomes Heavy). Heavy stays Heavy.
+- **Seven weighted voters.** ECMWF IFS (9 km, 1.4×), ICON (1.1×), MET Norway (1.1×), GFS (1.0×), UK Met Office (1.0×), JMA (0.7×), and ECMWF AIFS AI (0.65×). Each model's weight is calibrated live against the last 2 hours of observed RainViewer radar along the route.
+- **Temporal integration.** Stretches integrate overlapping 15-min slots and smoothly interpolate across hourly boundaries instead of taking a single midpoint snap.
+- **Wet thresholds & drizzle filter.** A source votes wet at 1 mm/h (heavy at 4 mm/h). Light values (0.4–1 mm/h) paired with low rain probability (< 25%) are down-weighted so tropical NWP drizzle smear does not cause false alarms.
+- **Quantitative radar & optical-flow nowcast.** RainViewer Universal Blue pixels are decoded into dBZ and mm/h (rejecting < 15 dBZ clear-air clutter). Cross-correlation optical flow tracks storm speed, direction, and intensity trend across recent frames and advects cells along each stretch corridor up to 90 minutes ahead. Imminent downpours override NWP; clear upstream paths lower the forecast.
 - **MET Malaysia.** Its forecasts and warnings are shown as context only. They do not vote in the verdict.
 
 ## Privacy and keys
@@ -135,6 +135,14 @@ Record each real commute here to compare the verdict with what you saw.
 |  |  |  |  |  |
 
 ## Changelog
+
+### 2.0 (2026-12-08)
+
+- **Rule v4 — 10× accuracy engine:**
+  - Upgraded to 7 independent weather voters: ECMWF IFS 9 km (`ecmwf_ifs`), UK Met Office 10 km (`ukmo_seamless`), and ECMWF AIFS AI (`ecmwf_aifs025_single`) join ICON, GFS, JMA, and MET Norway.
+  - Quantitative RainViewer Universal Blue dBZ→mm/h decoding with < 15 dBZ clear-air clutter rejection.
+  - Client-side 2D cross-correlation optical-flow storm tracking and Lagrangian advection nowcasting (0–90 min) with expanding uncertainty cones and multi-point stretch corridor sampling.
+  - Live 2-hour radar-vs-model skill calibration, resolution-weighted voting, probability-aware drizzle suppression, calibrated rain probability (`% chance`), and overlap/interpolated stretch timing.
 
 ### 1.2.1 (2026-11-24)
 

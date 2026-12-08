@@ -11,6 +11,7 @@ import {
   BEST_RANGE_MIN,
   BEST_STEP_MIN,
   SCRUB_RANGE_MIN,
+  SOURCE_PRIOR_WEIGHTS,
   type PresetId,
   type Waypoint,
 } from './config';
@@ -39,6 +40,7 @@ import {
 import { Store, on, loadLocal, saveLocal, type Actions, type AppState, type ThemePref } from './state';
 import { buildStretches, mytDateAt, roundToStep, stretchPoints } from './core/timing';
 import { evaluateTrip } from './core/evaluate';
+import { calibrateModels } from './core/calibration';
 import { summarize } from './core/summary';
 import { pickBest, scanDepartures } from './core/bestTime';
 import { nearestVertex } from './core/geo';
@@ -47,7 +49,7 @@ import { fetchRoute } from './sources/osrm';
 import { fetchOpenMeteo } from './sources/openmeteo';
 import { fetchMetNo } from './sources/metno';
 import { APP_VERSION, versionLabel } from './version';
-import { fetchRadarIndex, sampleRadar, sampleRadarDetail, browserImageLoader } from './sources/rainviewer';
+import { fetchRadarIndex, sampleRadar, sampleRadarDetail, buildRadarField, browserImageLoader } from './sources/rainviewer';
 import { fetchMetMy } from './sources/metmy';
 import { idbGet, idbSet } from './sources/http';
 import { el } from './ui/dom';
@@ -108,6 +110,8 @@ const store = new Store({
   radar: null,
   radarSamples: null,
   radarDetail: null,
+  radarField: null,
+  modelSkills: null,
   metmy: null,
   health: [],
   evals: [],
@@ -414,7 +418,9 @@ function evaluate(rescanBest: boolean): void {
   const fresh = !!s.radarSampleMs && nowMs - s.radarSampleMs <= 30 * MIN;
   const radar = fresh ? s.radarSamples : null;
   const radarDetail = fresh ? s.radarDetail : null;
-  const run = (d: number) => evaluateTrip(s.stretches, d, s.sources, radar, nowMs, radarDetail);
+  const radarField = fresh ? s.radarField : null;
+  const skills = fresh ? s.modelSkills : null;
+  const run = (d: number) => evaluateTrip(s.stretches, d, s.sources, radar, nowMs, radarDetail, radarField, skills);
   const evals = run(s.departMs);
   const summary = summarize(evals);
   const patch: Partial<AppState> = { evals, summary, nowMs };
@@ -452,7 +458,7 @@ async function load(force = false): Promise<void> {
     lastLoadKey = '';
     routeSig = '';
     routeMap.clearRoute();
-    store.set({ phase: 'empty', error: null, route: null, stretches: [], sources: [], evals: [], summary: null, bestRows: [], best: null, selected: null, radarSamples: null, radarDetail: null, health: [] });
+    store.set({ phase: 'empty', error: null, route: null, stretches: [], sources: [], evals: [], summary: null, bestRows: [], best: null, selected: null, radarSamples: null, radarDetail: null, radarField: null, modelSkills: null, health: [] });
     return;
   }
   const key = routeKey(s0);
@@ -520,6 +526,8 @@ async function load(force = false): Promise<void> {
     radar: rv?.index ?? null,
     radarSamples: null,
     radarDetail: null,
+    radarField: null,
+    modelSkills: null,
     radarSampleMs: null,
     metmy: my ? { forecasts: my.forecasts, warnings: my.warnings } : null,
     health,
@@ -531,14 +539,18 @@ async function load(force = false): Promise<void> {
   evaluate(true);
   void persist(key);
 
-  // Radar sampling is async and optional: it can raise stretches within 90 min, and lower ones within 40 min
-  // when the radar is clear there now.
+  // Radar sampling + optical-flow nowcast field + 2h calibration are async and optional.
   const latestFrame = rv?.index?.frames.filter((f) => f.kind === 'past').at(-1);
   if (rv?.index && latestFrame && Date.now() - latestFrame.time <= 30 * MIN) {
     try {
-      const [samples, detail] = await Promise.all([sampleRadar(rv.index, points, browserImageLoader), sampleRadarDetail(rv.index, points, browserImageLoader)]);
+      const [samples, detail, field] = await Promise.all([
+        sampleRadar(rv.index, points, browserImageLoader),
+        sampleRadarDetail(rv.index, points, browserImageLoader),
+        buildRadarField(rv.index, points, browserImageLoader).catch(() => null),
+      ]);
       if (seq !== loadSeq) return;
-      store.set({ radarSamples: samples, radarDetail: detail, radarSampleMs: latestFrame.time });
+      const modelSkills = field ? calibrateModels(sources, field.history, SOURCE_PRIOR_WEIGHTS) : null;
+      store.set({ radarSamples: samples, radarDetail: detail, radarField: field, modelSkills, radarSampleMs: latestFrame.time });
       evaluate(true);
       void persist(key);
     } catch {
@@ -587,6 +599,8 @@ async function restoreOrFail(
       radar: rec.radar,
       radarSamples: rec.radarSamples,
       radarDetail: rec.radarDetail ?? null,
+      radarField: null,
+      modelSkills: null,
       radarSampleMs: rec.radarSampleMs ?? null,
       metmy: rec.metmy,
       health: health.length > 1 ? health : rec.health.map((h) => ({ ...h, state: h.state === 'ok' ? 'degraded' : h.state, reason: `offline · saved ${formatHHMM(rec.fetchedAt)}` })),

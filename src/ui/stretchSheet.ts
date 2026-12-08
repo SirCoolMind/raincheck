@@ -114,11 +114,21 @@ export function mountDetail(root: HTMLElement, store: Store, actions: Actions): 
     s.sources.forEach((src, si) => {
       const vote = v.votes[si];
       const mmh = vote?.mmh ?? null;
+      const sk = s.modelSkills?.get(src.id);
+      const skillTag =
+        sk && sk.status !== 'neutral'
+          ? sk.status === 'matched'
+            ? ' · matched radar'
+            : sk.status === 'over'
+              ? ' · over-predicted'
+              : ' · missed radar'
+          : '';
+      const baseRes = src.health.state === 'ok' ? src.resolution : `${src.resolution} · ${src.health.reason}`;
       tbody.append(
         el(
           'tr',
           { class: mmh === null ? '' : mmh >= RAIN_MMH ? 'wet' : mmh >= LIGHT_MMH ? '' : 'dry' },
-          el('th', { scope: 'row' }, src.label, el('small', { text: src.health.state === 'ok' ? src.resolution : `${src.resolution} · ${src.health.reason}` })),
+          el('th', { scope: 'row' }, src.label, el('small', { text: `${baseRes}${skillTag}` })),
           el('td', { text: formatMmh(mmh) }),
           el('td', { class: 'prob', text: formatProb(vote?.prob ?? null), title: 'Chance of rain (hourly)' }),
         ),
@@ -127,8 +137,22 @@ export function mountDetail(root: HTMLElement, store: Store, actions: Actions): 
     const radar = s.radarSamples?.[i] ?? null;
     const minsAway = Math.round((ev.eta.midMs - s.nowMs) / 60000);
     const det = s.radarDetail?.[i] ?? null;
-    const radarText =
-      radar === null
+    const nc = v.nowcast ?? null;
+    const radarText = nc
+      ? (() => {
+          const obsPart = nc.observedMmh >= 0.3 ? `${formatMmh(nc.observedMmh)} now` : det?.recentWet ? 'clear now, rained recently' : 'clear now';
+          const advPart =
+            nc.advectedMmh >= 0.3
+              ? ` · advected ~${formatMmh(nc.advectedMmh)} at ETA`
+              : nc.upstreamClear
+                ? nc.areaClear
+                  ? ' · clear within ~28 km'
+                  : ' · upstream path clear'
+                : '';
+          const motionPart = nc.motion?.tracked && nc.motion.speedKmh >= 6 ? ` (${Math.round(nc.motion.speedKmh)} km/h)` : '';
+          return `${obsPart}${advPart}${motionPart}`;
+        })()
+      : radar === null
         ? 'unknown'
         : radar
           ? 'rain at this point now'
@@ -136,7 +160,7 @@ export function mountDetail(root: HTMLElement, store: Store, actions: Actions): 
             ? det.recentWet
               ? 'clear now, rained here in the last hour (roads may be wet)'
               : det.areaClear
-                ? 'clear within ~30 km of the route now'
+                ? 'clear within ~28 km of the route now'
                 : 'clear within ~4 km now'
             : 'no rain at this point now';
     const radarCan =
@@ -145,14 +169,25 @@ export function mountDetail(root: HTMLElement, store: Store, actions: Actions): 
         : minsAway <= RADAR_WINDOW_MIN
           ? 'radar can raise this stretch'
           : 'too far ahead for radar';
+    const radarEffect = v.radarOverrode
+      ? v.radarBumped
+        ? ' · radar override (raised)'
+        : ' · radar override (cleared)'
+      : v.radarBumped
+        ? ' · raised'
+        : v.radarLowered
+          ? ' · lowered'
+          : '';
     tbody.append(
       el(
         'tr',
-        { class: radar ? 'wet' : radar === false ? 'dry' : '' },
-        el('th', { scope: 'row' }, 'Radar (latest frame)', el('small', { text: minsAway < 0 ? `ETA was ${-minsAway} min ago: ${radarCan}` : `ETA in ${minsAway} min: ${radarCan}` })),
-        el('td', { colspan: '2', style: 'font-family:var(--font-body);font-size:14px', text: radarText + (v.radarBumped ? ' · raised one level' : v.radarLowered ? ' · lowered one level' : '') }),
+        { class: nc ? (nc.advectedMmh >= RAIN_MMH || nc.observedMmh >= RAIN_MMH ? 'wet' : nc.upstreamClear ? 'dry' : '') : radar ? 'wet' : radar === false ? 'dry' : '' },
+        el('th', { scope: 'row' }, nc ? 'Radar nowcast' : 'Radar (latest frame)', el('small', { text: minsAway < 0 ? `ETA was ${-minsAway} min ago: ${radarCan}` : `ETA in ${minsAway} min: ${radarCan}` })),
+        el('td', { colspan: '2', style: 'font-family:var(--font-body);font-size:14px', text: radarText + radarEffect }),
       ),
     );
+    const expPart = typeof v.expectedMmh === 'number' ? `~${formatMmh(v.expectedMmh)} expected · ` : '';
+    const chancePart = typeof v.rainChance === 'number' ? `${v.rainChance}% chance · ` : '';
     root.append(
       el(
         'table',
@@ -161,7 +196,7 @@ export function mountDetail(root: HTMLElement, store: Store, actions: Actions): 
         el('thead', { class: 'vh' }, el('tr', {}, el('th', { text: 'Source' }), el('th', { text: 'Rain rate' }), el('th', { text: 'Chance' }))),
         tbody,
       ),
-      el('p', { class: 'note', text: `${v.agree}/${v.total} sources agree · light ≥ ${LIGHT_MMH}, rain ≥ ${RAIN_MMH}, heavy ≥ 4 mm/h` }),
+      el('p', { class: 'note', text: `${expPart}${chancePart}${v.agree}/${v.total} sources agree · light ≥ ${LIGHT_MMH}, rain ≥ ${RAIN_MMH}, heavy ≥ 4 mm/h` }),
     );
     // MET Malaysia context (not a vote)
     const f = s.metmy?.forecasts.find((x) => x.district === ev.stretch.district && x.date === mytDate(ev.eta.midMs));

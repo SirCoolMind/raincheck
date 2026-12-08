@@ -4,11 +4,21 @@ import type { Actions, Store } from '../state';
 import { on } from '../state';
 import { el, clear } from './dom';
 import { fold } from './fold';
-import { levelOf } from '../core/verdict';
+import { RADAR_WINDOW_MIN, levelOf } from '../core/verdict';
 import { levelLabel } from '../core/summary';
 import { formatMmh } from '../core/format';
 import { formatHHMM } from '../core/timing';
-import type { Level } from '../core/types';
+import type { Level, SourceId } from '../core/types';
+
+const SHORT_LABELS: Partial<Record<SourceId, string>> = {
+  om_ecmwf_ifs: 'ECMWF 9 km',
+  om_ukmo_seamless: 'UKMO',
+  om_ecmwf_aifs025_single: 'AIFS (AI)',
+  om_icon_seamless: 'ICON',
+  om_gfs_seamless: 'GFS',
+  om_jma_seamless: 'JMA',
+  metno: 'MET No',
+};
 
 export function mountAgreement(root: HTMLElement, store: Store, actions: Actions): void {
   const grid = el('div', { class: 'matrix', role: 'table', 'aria-labelledby': 'matrix-h', id: 'matrix-body' });
@@ -57,7 +67,14 @@ export function mountAgreement(root: HTMLElement, store: Store, actions: Actions
     grid.append(head);
     s.sources.forEach((src, si) => {
       const row = el('div', { role: 'row', style: 'display:contents' });
-      row.append(el('span', { role: 'rowheader', class: 'rl', title: `${src.label} · ${src.resolution}`, text: src.label }));
+      row.append(
+        el('span', {
+          role: 'rowheader',
+          class: 'rl',
+          title: `${src.label} · ${src.resolution}`,
+          text: SHORT_LABELS[src.id] ?? src.label,
+        }),
+      );
       s.evals.forEach((ev, i) => {
         const vote = ev.verdict.votes[si];
         const lv: Level = vote && vote.mmh !== null ? (levelOf(vote.mmh) ?? 'nodata') : 'nodata';
@@ -81,23 +98,56 @@ export function mountAgreement(root: HTMLElement, store: Store, actions: Actions
       });
       grid.append(row);
     });
-    // Radar row
-    if (s.radarSamples) {
+    // Radar row: only render when at least one stretch is within the 90-min radar horizon.
+    const hasNowcast = s.evals.some((ev) => !!ev.verdict.nowcast);
+    const inRadarWindow = (ev: (typeof s.evals)[number]) =>
+      ev.eta.midMs - s.nowMs <= RADAR_WINDOW_MIN * 60_000 && ev.eta.midMs >= s.nowMs - 15 * 60_000;
+    const anyInRadarWindow = s.evals.some(inRadarWindow);
+    const hasRadarData = hasNowcast || !!s.radarSamples;
+    if (hasRadarData && anyInRadarWindow) {
       const row = el('div', { role: 'row', style: 'display:contents' });
-      row.append(el('span', { role: 'rowheader', class: 'rl', text: 'Radar now', title: 'Latest radar frame; can only raise stretches within 90 min' }));
+      row.append(
+        el('span', {
+          role: 'rowheader',
+          class: 'rl',
+          text: hasNowcast ? 'Radar nowcast' : 'Radar',
+          title: hasNowcast
+            ? 'Storm-tracked radar advected to your ETA (0–90 min)'
+            : 'Latest radar frame; applies only within 90 min of your ETA',
+        }),
+      );
       s.evals.forEach((ev, i) => {
-        const r = s.radarSamples?.[i] ?? null;
+        const nc = ev.verdict.nowcast;
+        const inWin = inRadarWindow(ev);
+        let cls = 'lv-nodata';
+        let tip = 'beyond 90-min radar horizon';
+        let aria = `Radar ${formatHHMM(ev.eta.startMs)}: beyond 90-min horizon`;
+        if (!inWin) {
+          // Keep hollow lv-nodata beyond 90 min so future stretches never look "radar dry".
+        } else if (hasNowcast) {
+          if (nc) {
+            const lv = levelOf(nc.advectedMmh) ?? 'dry';
+            cls = `lv-${lv}`;
+            tip = `Radar at ${formatHHMM(ev.eta.startMs)}: advected ${formatMmh(nc.advectedMmh)} (${formatMmh(nc.observedMmh)} now)`;
+            aria = `Radar nowcast ${formatHHMM(ev.eta.startMs)}: ${formatMmh(nc.advectedMmh)}`;
+          }
+        } else {
+          const r = s.radarSamples?.[i] ?? null;
+          cls = r === null ? 'lv-nodata' : r ? 'lv-rain' : 'lv-dry';
+          tip = r === null ? 'radar unknown' : r ? 'rain on radar now' : 'no rain on radar now';
+          aria = `Radar ${formatHHMM(ev.eta.startMs)}: ${r === null ? 'unknown' : r ? 'rain now' : 'dry now'}`;
+        }
         row.append(
           el(
             'span',
             { role: 'cell', style: 'display:grid;place-items:center' },
             el('span', {
-              class: `dot ${r === null ? 'lv-nodata' : r ? 'lv-rain' : 'lv-dry'}`,
+              class: `dot ${cls}`,
               'data-col': String(i),
               style: 'border-radius:2px',
-              title: r === null ? 'radar unknown' : r ? 'rain on radar now' : 'no rain on radar now',
+              title: tip,
               role: 'img',
-              'aria-label': `Radar ${formatHHMM(ev.eta.startMs)}: ${r === null ? 'unknown' : r ? 'rain now' : 'dry now'}`,
+              'aria-label': aria,
             }),
           ),
         );
@@ -119,6 +169,9 @@ export function mountAgreement(root: HTMLElement, store: Store, actions: Actions
       ),
     );
     grid.append(fused);
+    if (hasRadarData && !anyInRadarWindow) {
+      grid.append(el('p', { class: 'note', style: 'grid-column:1/-1;margin:4px 0 0', text: 'Radar only applies within 90 min of your ETA.' }));
+    }
   };
 
   const mark = () => {
