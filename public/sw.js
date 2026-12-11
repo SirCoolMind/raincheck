@@ -60,3 +60,19 @@ self.addEventListener('fetch', (e) => {
     ),
   );
 });
+
+// Pre-drive reminder clicked: bring RainCheck forward on that tab, or open it.
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  const preset = e.notification.data && e.notification.data.preset;
+  e.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
+      const win = list.find((c) => new URL(c.url).origin === self.location.origin);
+      if (win) {
+        win.postMessage({ type: 'rc-show-preset', preset });
+        return win.focus();
+      }
+      return self.clients.openWindow('/');
+    }),
+  );
+});

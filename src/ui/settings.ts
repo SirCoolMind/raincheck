@@ -8,6 +8,7 @@ import { icon } from './icons';
 import { formatAgo } from '../core/format';
 import { encodeTrip, MAX_TRIPS, type Trip, type TripsState } from '../core/trips';
 import { mountHow } from './how';
+import { remindersAvailable } from '../core/rideReminder';
 
 export type SettingsTab = 'general' | 'trips' | 'sources' | 'about';
 const TABS: [SettingsTab, string][] = [
@@ -115,6 +116,8 @@ function general(root: HTMLElement, store: Store, actions: Actions): void {
   const mTime = timeField('morning-time');
   const eTime = timeField('evening-time');
   const auto = el('input', { type: 'checkbox', id: 'auto-refresh' }) as HTMLInputElement;
+  const remind = el('input', { type: 'checkbox', id: 'ride-reminders' }) as HTMLInputElement;
+  const remindNote = el('small', { id: 'ride-reminders-note' });
   const themeOpts: [ThemePref, string][] = [
     ['light', 'Light'],
     ['dark', 'Dark'],
@@ -131,6 +134,7 @@ function general(root: HTMLElement, store: Store, actions: Actions): void {
     el('div', { class: 'set-grid' }, el('label', { class: 'set-label', for: 'morning-time', text: 'Morning leaves' }), mTime, el('label', { class: 'set-label', for: 'evening-time', text: 'Evening leaves' }), eTime),
     el('h3', { class: 'set-h', text: 'Updates' }),
     el('label', { class: 'opt opt-wide', for: 'auto-refresh' }, auto, el('span', {}, 'Refresh the forecast every 10 minutes', el('small', { text: 'Only while this page is open. Each source is fetched again only once its cached answer is old.' }))),
+    el('label', { class: 'opt opt-wide', for: 'ride-reminders' }, remind, el('span', {}, 'Remind me before each drive', remindNote)),
     el('h3', { class: 'set-h', text: 'Appearance' }),
     el('div', { class: 'set-grid' }, el('span', { class: 'set-label', id: 'theme-label', text: 'Theme' }), el('div', { class: 'opts', role: 'radiogroup', 'aria-labelledby': 'theme-label' }, ...themeInputs)),
   );
@@ -145,10 +149,23 @@ function general(root: HTMLElement, store: Store, actions: Actions): void {
     eTime.value = v ?? store.get().trips.evening.time;
   });
   auto.addEventListener('change', () => actions.setAutoRefresh(auto.checked));
-  on(store, ['trips', 'autoRefresh', 'theme'], (s) => {
+  remind.addEventListener('change', () => actions.setRideReminders(remind.checked));
+  on(store, ['trips', 'autoRefresh', 'rideReminders', 'theme'], (s) => {
     if (document.activeElement !== mTime) mTime.value = s.trips.morning.time;
     if (document.activeElement !== eTime) eTime.value = s.trips.evening.time;
     auto.checked = s.autoRefresh;
+    const supported = typeof Notification !== 'undefined';
+    const denied = supported && Notification.permission === 'denied';
+    const ready = remindersAvailable(s.trips);
+    remind.checked = s.rideReminders && !denied;
+    remind.disabled = !supported || denied || (!ready && !s.rideReminders);
+    remindNote.textContent = !supported
+      ? 'This browser cannot show notifications.'
+      : denied
+        ? 'Notifications are blocked for this site. Allow them in your browser’s site settings to turn this on.'
+        : !ready
+          ? 'Set up both a Morning and an Evening trip first.'
+          : `About 20 minutes before ${s.trips.morning.time} and ${s.trips.evening.time}, a notification sums up the drive. Only while RainCheck is open (a tab or the installed app).`;
     themeInputs.forEach((l) => {
       const i = l.querySelector('input')!;
       i.checked = i.value === s.theme;

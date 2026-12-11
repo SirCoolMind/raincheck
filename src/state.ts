@@ -79,6 +79,8 @@ export interface AppState {
 
   theme: ThemePref;
   autoRefresh: boolean;
+  /** Notify 10–20 min before the Morning and Evening departures (needs both trips set up). */
+  rideReminders: boolean;
   editing: boolean;
 }
 
@@ -147,6 +149,8 @@ export interface Actions {
   refresh(): void;
   setTheme(t: ThemePref): void;
   setAutoRefresh(on: boolean): void;
+  /** Turning on asks for notification permission; it stays off if the browser refuses. */
+  setRideReminders(on: boolean): void;
   setEditing(on: boolean): void;
   moveWaypoint(id: string, lat: number, lon: number): void;
   insertVia(lat: number, lon: number): void;

@@ -50,6 +50,9 @@ export const SCRUB_RANGE_MIN = 120;
 export const BEST_RANGE_MIN = 60;
 export const BEST_STEP_MIN = 10;
 export const AUTO_REFRESH_MIN = 10;
+/** Pre-drive reminder: the notification goes out 20 to 10 minutes before a Morning or Evening departure. */
+export const REMINDER_EARLIEST_MIN = 20;
+export const REMINDER_LATEST_MIN = 10;
 
 /** Malaysia has no DST: MYT is UTC+8 all year. All time maths uses this, never the device zone. */
 export const TZ = 'Asia/Kuala_Lumpur';

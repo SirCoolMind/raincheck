@@ -42,6 +42,7 @@ import { buildStretches, mytDateAt, roundToStep, stretchPoints } from './core/ti
 import { evaluateTrip } from './core/evaluate';
 import { calibrateModels } from './core/calibration';
 import { summarize } from './core/summary';
+import { dueReminder, pruneSent, reminderText, type ReminderPreset } from './core/rideReminder';
 import { pickBest, scanDepartures } from './core/bestTime';
 import { nearestVertex } from './core/geo';
 import type { MetMyForecast, MetMyWarning, RadarDetail, RadarIndex, RadarSample, RouteData, SourceHealth, SourceResult } from './core/types';
@@ -90,6 +91,7 @@ const trips0 = loadTrips(loadLocal<unknown>('trips.v2', null), {
 saveLocal('trips.v2', trips0);
 const theme = loadLocal<ThemePref>('theme', 'auto');
 const autoRefresh = loadLocal<boolean>('autoRefresh', false);
+const rideReminders = loadLocal<boolean>('rideReminders', false);
 // Before 13:00 → this morning; 13:00–20:00 → this evening; after 20:00 → tomorrow morning.
 const initialPreset: PresetId = mytHour(now) < 13 || mytHour(now) >= 20 ? 'morning' : 'evening';
 const base0 = baseFor(initialPreset, trips0, '', now);
@@ -127,6 +129,7 @@ const store = new Store({
   fromStore: false,
   theme,
   autoRefresh,
+  rideReminders,
   editing: false,
   radarSampleMs: null,
 } satisfies AppState);
@@ -269,6 +272,21 @@ const actions: Actions = {
   setAutoRefresh: (v) => {
     saveLocal('autoRefresh', v);
     store.set({ autoRefresh: v });
+  },
+  setRideReminders: (v) => {
+    const apply = (on: boolean) => {
+      saveLocal('rideReminders', on);
+      store.set({ rideReminders: on });
+      if (on) void checkReminder();
+    };
+    if (!v) return apply(false);
+    if (typeof Notification === 'undefined') return apply(false);
+    if (Notification.permission === 'granted') return apply(true);
+    // Show the box as ticked while the browser asks; untick it if permission is refused.
+    store.set({ rideReminders: true });
+    Notification.requestPermission()
+      .then((p) => apply(p === 'granted'))
+      .catch(() => apply(false));
   },
   setEditing: (v) => {
     store.set({ editing: v });
@@ -745,6 +763,103 @@ setInterval(() => {
   const s = store.get();
   if (s.autoRefresh && !document.hidden && s.phase !== 'loading') void load(false);
 }, AUTO_REFRESH_MIN * MIN);
+
+// ───────────── pre-drive reminder ─────────────
+// 20 to 10 minutes before the Morning and Evening departures (once both trips are set up), a notification
+// sums up the drive. It runs only while RainCheck is open (a tab or the installed app): trips live in this
+// browser and there are no accounts, so there is no server that could push it.
+let reminderBusy = false;
+async function checkReminder(): Promise<void> {
+  const s = store.get();
+  if (!s.rideReminders || reminderBusy || typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+  const nowMs = Date.now();
+  const sent = pruneSent(loadLocal<string[]>('reminders.sent', []), nowMs);
+  const due = dueReminder(s.trips, nowMs, sent);
+  if (!due) return;
+  reminderBusy = true;
+  // Mark it first, so a second open tab or a slow forecast does not send it twice.
+  saveLocal('reminders.sent', [...sent, due.key]);
+  try {
+    const f = await forecastFor(due.preset, due.departMs).catch(() => null);
+    const r = resolveSlot(store.get().trips, due.preset);
+    await notify(reminderText(due.preset, displayName(r), due.departMs, f?.summary ?? null, f?.rows, f?.best), due.preset);
+  } finally {
+    reminderBusy = false;
+  }
+}
+
+/**
+ * Forecast one tab's trip at one departure without touching what is on screen. Uses the same sources and
+ * rules as load(); the shared HTTP cache means a trip already on screen is not fetched again.
+ */
+async function forecastFor(preset: ReminderPreset, departMs: number) {
+  const r = resolveSlot(store.get().trips, preset);
+  if (r.stops.length < 2) return null;
+  const { route } = await fetchRoute(r.stops);
+  if (!route) return null;
+  const stretches = buildStretches(route, r.stops, r.trip?.tripMin ?? autoTripMin(route.totalDurS));
+  const points = stretchPoints(stretches);
+  const signal = typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(20_000) : undefined;
+  const wt = signal ? { signal } : {};
+  const [om, mn, rv] = await Promise.all([
+    fetchOpenMeteo(points, wt).catch(() => null),
+    fetchMetNo(points, wt).catch(() => null),
+    fetchRadarIndex(wt).catch(() => null),
+  ]);
+  const sources: SourceResult[] = [...(om ?? []), ...(mn ? [mn] : [])];
+  if (!sources.some((x) => x.health.state !== 'failed' && x.series.some((p) => p !== null))) return null;
+  let samples: RadarSample[] | null = null;
+  let detail: RadarDetail[] | null = null;
+  let field: Awaited<ReturnType<typeof buildRadarField>> | null = null;
+  const latest = rv?.index?.frames.filter((fr) => fr.kind === 'past').at(-1);
+  if (rv?.index && latest && Date.now() - latest.time <= 30 * MIN) {
+    [samples, detail, field] = await Promise.all([
+      sampleRadar(rv.index, points, browserImageLoader).catch(() => null),
+      sampleRadarDetail(rv.index, points, browserImageLoader).catch(() => null),
+      buildRadarField(rv.index, points, browserImageLoader).catch(() => null),
+    ]);
+  }
+  const skills = field ? calibrateModels(sources, field.history, SOURCE_PRIOR_WEIGHTS) : null;
+  const nowMs = Date.now();
+  const run = (d: number) => evaluateTrip(stretches, d, sources, samples, nowMs, detail, field, skills);
+  const rows = scanDepartures(departMs, run, BEST_RANGE_MIN, BEST_STEP_MIN);
+  return { summary: summarize(run(departMs)), rows, best: pickBest(rows, nowMs - 5 * MIN) };
+}
+
+async function notify(t: { title: string; body: string }, preset: ReminderPreset): Promise<void> {
+  // The tag replaces an earlier reminder for the same tab instead of stacking.
+  const opts: NotificationOptions = { body: t.body, tag: `rc-ride-${preset}`, icon: '/icon-192.png', data: { preset } };
+  try {
+    // Android Chrome only allows notifications from the service worker.
+    const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : undefined;
+    if (reg) {
+      await reg.showNotification(t.title, opts);
+      return;
+    }
+  } catch {
+    /* fall through to a page notification */
+  }
+  try {
+    const n = new Notification(t.title, opts);
+    n.onclick = () => {
+      window.focus();
+      actions.setPreset(preset);
+      n.close();
+    };
+  } catch {
+    /* notifications unavailable */
+  }
+}
+
+// Background tabs are throttled to about one timer a minute, which still lands inside the 10-minute window.
+setInterval(() => void checkReminder(), MIN);
+document.addEventListener('visibilitychange', () => void checkReminder());
+// A click on a service-worker notification asks the open page to show that tab.
+navigator.serviceWorker?.addEventListener('message', (e: MessageEvent) => {
+  const d = e.data as { type?: string; preset?: string } | null;
+  if (d?.type === 'rc-show-preset' && (d.preset === 'morning' || d.preset === 'evening')) actions.setPreset(d.preset);
+});
+void checkReminder();
 
 addEventListener('online', () => {
   store.set({ offline: false });
