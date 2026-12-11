@@ -116,7 +116,7 @@ server {
     location ~ /\. { deny all; }
 
     # API config and cache must never be served directly. This block must stay ABOVE the .php rule.
-    location ~ ^/api/(cache|config) { return 404; }
+    location ~ ^/api/(cache|config|push-lib) { return 404; }
 
     # Map tiles through the CARTO proxy: generous burst, since panning fetches many tiles at once.
     location = /api/carto.php {
@@ -163,6 +163,11 @@ server {
         add_header Cache-Control "no-cache" always;
     }
     location = /sw.js {
+        include /etc/nginx/snippets/raincheck-security.conf;
+        add_header Cache-Control "no-cache" always;
+    }
+    # The service worker's push-reminder code (loaded by sw.js with importScripts).
+    location = /sw-reminder.js {
         include /etc/nginx/snippets/raincheck-security.conf;
         add_header Cache-Control "no-cache" always;
     }
@@ -290,7 +295,38 @@ In the editor, set:
 - Optional `'DAILY_BUDGET' => ['api.open-meteo.com' => 8000, ...]`: daily upstream call caps per host (Malaysia time). The defaults in `api/common.php` (`DEFAULT_DAILY_BUDGET`) are about 80 % of each free tier; set a host to `null` for no cap. When a cap is reached, the API serves cached data or answers `503 daily_budget` with `Retry-After` until midnight. Counters live in `CACHE_DIR/budget/`; check them with `cat /var/cache/raincheck/budget/*`.
 - Feedback mail (optional): `'MAIL_FROM_ADDRESS'`, `'GMAIL_CLIENT_ID'`, `'GMAIL_CLIENT_SECRET'`, `'GMAIL_REFRESH_TOKEN'` (the same Gmail API OAuth values a Laravel `MAIL_MAILER=gmail` setup uses; paste them yourself), and `'FEEDBACK_TO'` if it should differ from the sender. Mail goes out over HTTPS to the Gmail API, so the droplet's blocked port 25 does not matter. Without these the feedback popup tells visitors it is not set up. Failures are logged to the php-fpm error log as `[raincheck feedback] …`.
 
+- Push reminders (optional, see 6b): `'VAPID_PRIVATE_KEY'` and `'VAPID_SUBJECT' => 'mailto:<your address>'` (or leave it empty to use `SITE_URL`).
+
 Saving the file takes effect on the next request; nothing needs a restart.
+
+### 6b. Push reminders (optional)
+
+With this set up, the pre-drive reminder (Settings → General → Remind me before each drive) reaches a phone 20 minutes before each Morning and Evening departure even when RainCheck is closed. Without it, the reminder only fires while the app is open.
+
+The server keeps only each browser's push address and its two departure times, in `CACHE_DIR/push/`. Trips (places) stay on the phone: the push is empty, and the phone's service worker fetches the forecast through `/api` and writes the notification itself.
+
+1. Make a key once, on the server or your machine (needs PHP with openssl):
+
+   ```bash
+   php scripts/vapid-key.php
+   ```
+
+   It prints a `'VAPID_PRIVATE_KEY' => '-----BEGIN PRIVATE KEY-----…'` line. Paste it into `config.local.php` (section 6) yourself. Keep the same key from then on: a new key makes every phone subscribe again the next time it opens the app.
+
+2. Send due pushes every minute, as the PHP user so it can write the cache:
+
+   ```bash
+   sudo install -o raincheck -g raincheck -m 640 /dev/null /var/log/raincheck-push.log
+   sudo crontab -u raincheck -e
+   # add this line:
+   * * * * * php /var/www/raincheck/cron/push-send.php >> /var/log/raincheck-push.log 2>&1
+   ```
+
+   It prints one line per push sent (`2026-12-11 07:10 morning 1a2b3c4d -> 201`). A `201` means the push service took it; `404`/`410` means the phone unsubscribed, and that subscription is deleted. Subscriptions a phone has not refreshed for 60 days are dropped too.
+
+3. Check: `curl -s https://<domain>/api/push.php -H 'Sec-Fetch-Site: same-origin'` returns `{"publicKey":"…"}`. In the app, tick the reminder setting: the note under it ends with "It arrives even when RainCheck is closed."
+
+Phones: Android (Chrome, Firefox, Edge) works with the app closed. iPhone and iPad need iOS 16.4 or later and the app added to the Home Screen; in Safari tabs there is no push, so the in-app reminder is used.
 ## 7. Restrict the CARTO key
 
 Even though the proxy keeps the key server-side, restrict it:

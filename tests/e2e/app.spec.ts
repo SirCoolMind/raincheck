@@ -470,4 +470,81 @@ test.describe('RainCheck e2e', () => {
     expect(s.bestMs).not.toBe(s.departMs);
     expect(s.bestWetMin).toBeLessThan(s.curWetMin);
   });
+
+  test('21 pre-drive reminder: about 20 min before the Morning drive a notification sums it up, once', async ({ page, context }) => {
+    await context.grantPermissions(['notifications']);
+    // Record notifications instead of showing them (service-worker and page notifications alike).
+    await page.addInitScript(() => {
+      const shown: { title: string; body: string; tag: string }[] = [];
+      (window as any).__notes = shown;
+      const rec = (title: string, o: NotificationOptions = {}) => shown.push({ title, body: o.body ?? '', tag: o.tag ?? '' });
+      ServiceWorkerRegistration.prototype.showNotification = async function (title: string, o?: NotificationOptions) {
+        rec(title, o);
+      };
+      const Real = window.Notification;
+      class Fake {
+        static get permission() {
+          return Real.permission;
+        }
+        static requestPermission = () => Real.requestPermission();
+        onclick: (() => void) | null = null;
+        constructor(title: string, o?: NotificationOptions) {
+          rec(title, o);
+        }
+        close() {}
+      }
+      (window as any).Notification = Fake;
+    });
+    await openApp(page, SCENARIOS.rainAtMex); // 07:00, Morning leaves 07:30, Evening mirrors Morning
+    await page.locator('#settings-btn').click();
+    const box = page.locator('#ride-reminders');
+    await expect(box).toBeEnabled();
+    await box.check();
+    await expect(page.locator('#ride-reminders-note')).toContainText('07:30');
+    await page.locator('#settings-close').click();
+    const notes = () => page.evaluate(() => (window as any).__notes as { title: string; body: string; tag: string }[]);
+    expect(await notes()).toHaveLength(0); // 30 min out: too early
+
+    await page.clock.fastForward('11:00'); // 07:11, inside the 20–10 min window
+    await page.waitForFunction(() => (window as any).__notes.length > 0, undefined, { timeout: 15_000 });
+    const [n] = await notes();
+    expect(n!.title).toMatch(/^Morning drive 07:30 · (Possible|Rain|Heavy)$/);
+    expect(n!.body).toMatch(/[Rr]ain/);
+    expect(n!.body).toMatch(/\d of \d sources agree/);
+    expect(n!.tag).toBe('rc-ride-morning');
+
+    await page.clock.fastForward('05:00'); // still in the window: not sent again
+    await settle(page, 1000);
+    expect(await notes()).toHaveLength(1);
+  });
+
+  test('22 a push wakes the service worker, which shows a reminder by itself (RainCheck closed)', async ({ page, context }) => {
+    await context.grantPermissions(['notifications']);
+    await openApp(page, SCENARIOS.rainAtMex, { worker: true });
+    await page.evaluate(() => navigator.serviceWorker.ready);
+    const cdp = await context.newCDPSession(page);
+    const regId = new Promise<string>((resolve) =>
+      cdp.on('ServiceWorker.workerRegistrationUpdated', (e) => {
+        const r = e.registrations.find((x) => !x.isDeleted);
+        if (r) resolve(r.registrationId);
+      }),
+    );
+    await cdp.send('ServiceWorker.enable');
+    // The worker runs on the real clock, not the page's fake one: put the Evening drive 15 real minutes out.
+    // The page copies the trips to IndexedDB, where the worker reads them.
+    const evening = MYT_HHMM(Math.ceil((Date.now() + 15 * 60_000) / (5 * 60_000)) * 5 * 60_000); // the field keeps 5-min steps
+    await page.locator('#settings-btn').click();
+    await page.locator('#evening-time').fill(evening);
+    await page.locator('#evening-time').dispatchEvent('change');
+    await page.locator('#settings-close').click();
+    await settle(page);
+    // An empty push, as cron/push-send.php sends.
+    await cdp.send('ServiceWorker.deliverPushMessage', { origin: new URL(page.url()).origin, registrationId: await regId, data: '' });
+    const titles = () => page.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications()).map((n) => n.title));
+    await expect.poll(titles, { timeout: 20_000 }).toEqual([expect.stringMatching(new RegExp(`^Evening drive ${evening}`))]);
+    const body = await page.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications())[0]?.body ?? '');
+    // The trip read from IndexedDB, then the forecast. The mocked forecasts are built around the page's fake
+    // date, so at the real date the worker gets "no forecast"; test 21 covers the summary text itself.
+    expect(body).toMatch(/^KLCC → Cyberjaya\n/);
+  });
 });

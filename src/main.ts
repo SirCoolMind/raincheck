@@ -42,6 +42,9 @@ import { buildStretches, mytDateAt, roundToStep, stretchPoints } from './core/ti
 import { evaluateTrip } from './core/evaluate';
 import { calibrateModels } from './core/calibration';
 import { summarize } from './core/summary';
+import { remindersAvailable, type ReminderPreset } from './core/rideReminder';
+import { notificationOptions, REMINDER_TRIPS_KEY, runReminder } from './reminder';
+import { pushSupported, syncPush } from './push';
 import { pickBest, scanDepartures } from './core/bestTime';
 import { nearestVertex } from './core/geo';
 import type { MetMyForecast, MetMyWarning, RadarDetail, RadarIndex, RadarSample, RouteData, SourceHealth, SourceResult } from './core/types';
@@ -90,6 +93,7 @@ const trips0 = loadTrips(loadLocal<unknown>('trips.v2', null), {
 saveLocal('trips.v2', trips0);
 const theme = loadLocal<ThemePref>('theme', 'auto');
 const autoRefresh = loadLocal<boolean>('autoRefresh', false);
+const rideReminders = loadLocal<boolean>('rideReminders', false);
 // Before 13:00 → this morning; 13:00–20:00 → this evening; after 20:00 → tomorrow morning.
 const initialPreset: PresetId = mytHour(now) < 13 || mytHour(now) >= 20 ? 'morning' : 'evening';
 const base0 = baseFor(initialPreset, trips0, '', now);
@@ -127,6 +131,8 @@ const store = new Store({
   fromStore: false,
   theme,
   autoRefresh,
+  rideReminders,
+  reminderPush: false,
   editing: false,
   radarSampleMs: null,
 } satisfies AppState);
@@ -269,6 +275,21 @@ const actions: Actions = {
   setAutoRefresh: (v) => {
     saveLocal('autoRefresh', v);
     store.set({ autoRefresh: v });
+  },
+  setRideReminders: (v) => {
+    const apply = (on: boolean) => {
+      saveLocal('rideReminders', on);
+      store.set({ rideReminders: on });
+      if (on) void checkReminder();
+    };
+    if (!v) return apply(false);
+    if (typeof Notification === 'undefined') return apply(false);
+    if (Notification.permission === 'granted') return apply(true);
+    // Show the box as ticked while the browser asks; untick it if permission is refused.
+    store.set({ rideReminders: true });
+    Notification.requestPermission()
+      .then((p) => apply(p === 'granted'))
+      .catch(() => apply(false));
   },
   setEditing: (v) => {
     store.set({ editing: v });
@@ -745,6 +766,81 @@ setInterval(() => {
   const s = store.get();
   if (s.autoRefresh && !document.hidden && s.phase !== 'loading') void load(false);
 }, AUTO_REFRESH_MIN * MIN);
+
+// ───────────── pre-drive reminder ─────────────
+// 20 to 10 minutes before the Morning and Evening departures (once both trips are set up), a notification
+// sums up the drive. With push (api/push.php + cron/push-send.php) the service worker sends it with
+// RainCheck closed; this in-page timer is the fallback and covers browsers without push. Both share one
+// sent list in IndexedDB, so a departure is notified once.
+let reminderBusy = false;
+async function checkReminder(): Promise<void> {
+  const s = store.get();
+  if (!s.rideReminders || reminderBusy || typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+  reminderBusy = true;
+  try {
+    await runReminder(s.trips, Date.now(), notify);
+  } catch {
+    /* try again next minute */
+  } finally {
+    reminderBusy = false;
+  }
+}
+
+async function notify(t: { title: string; body: string }, preset: ReminderPreset): Promise<void> {
+  const opts = notificationOptions(preset, t.body);
+  try {
+    // Android Chrome only allows notifications from the service worker.
+    const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : undefined;
+    if (reg) {
+      await reg.showNotification(t.title, opts);
+      return;
+    }
+  } catch {
+    /* fall through to a page notification */
+  }
+  try {
+    const n = new Notification(t.title, opts);
+    n.onclick = () => {
+      window.focus();
+      actions.setPreset(preset);
+      n.close();
+    };
+  } catch {
+    /* notifications unavailable */
+  }
+}
+
+// The worker reads the trips from IndexedDB when a push wakes it (it cannot see localStorage).
+on(store, ['trips'], (s) => void idbSet(REMINDER_TRIPS_KEY, s.trips).catch(() => undefined));
+// Keep the server's copy of the two departure times current. Sent on every start too, so the server
+// knows the subscription is still in use (it drops ones not refreshed for 60 days).
+let pushSig = '';
+let pushSeq = 0;
+on(store, ['trips', 'rideReminders'], (s) => {
+  const ready = remindersAvailable(s.trips);
+  const times = { morning: ready ? s.trips.morning.time : null, evening: ready ? s.trips.evening.time : null };
+  const sig = JSON.stringify([s.rideReminders, times]);
+  if (sig === pushSig || !pushSupported()) return;
+  pushSig = sig;
+  const seq = ++pushSeq;
+  const run = () =>
+    syncPush(s.rideReminders, times).then((ok) => {
+      if (seq === pushSeq && store.get().reminderPush !== ok) store.set({ reminderPush: ok });
+    });
+  // The service worker registers on page load; wait for it before subscribing.
+  if (import.meta.env.PROD && s.rideReminders) void navigator.serviceWorker.ready.then(run);
+  else void run();
+});
+
+// Background tabs are throttled to about one timer a minute, which still lands inside the 10-minute window.
+setInterval(() => void checkReminder(), MIN);
+document.addEventListener('visibilitychange', () => void checkReminder());
+// A click on a service-worker notification asks the open page to show that tab.
+navigator.serviceWorker?.addEventListener('message', (e: MessageEvent) => {
+  const d = e.data as { type?: string; preset?: string } | null;
+  if (d?.type === 'rc-show-preset' && (d.preset === 'morning' || d.preset === 'evening')) actions.setPreset(d.preset);
+});
+void checkReminder();
 
 addEventListener('online', () => {
   store.set({ offline: false });

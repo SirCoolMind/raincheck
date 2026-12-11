@@ -1,8 +1,14 @@
 // RainCheck service worker: offline app shell. Weather data is NOT cached here: the app keeps
 // its last result in IndexedDB and labels it "Offline – showing HH:MM result".
-const VERSION = 'raincheck-shell-cfd58fe678'; // replaced at build with a content hash
+const VERSION = 'raincheck-shell-16f085ae7a'; // replaced at build with a content hash
 const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg', '/icon-192.png', '/icon-512.png'];
-const ASSETS = ["/assets/barlow-condensed-latin-500-normal-BgYH2mbd.woff2","/assets/barlow-condensed-latin-500-normal-HIEiP5Ov.woff","/assets/barlow-condensed-latin-600-normal-BFJEwTuo.woff","/assets/barlow-condensed-latin-600-normal-DepVgxBB.woff2","/assets/barlow-condensed-latin-700-normal-Dmwat-ge.woff","/assets/barlow-condensed-latin-700-normal-v1xN8_Wq.woff2","/assets/index-BYQ8cg5H.js","/assets/index-DOTnyMMp.css","/assets/maplibre-BS3NeydQ.js","/assets/maplibre-gl-CVpPnWVS.js","/assets/maplibre-gl-DNVN2dqC.css"]; // filled by scripts/precache.mjs after `vite build`
+const ASSETS = ["/assets/barlow-condensed-latin-500-normal-BgYH2mbd.woff2","/assets/barlow-condensed-latin-500-normal-HIEiP5Ov.woff","/assets/barlow-condensed-latin-600-normal-BFJEwTuo.woff","/assets/barlow-condensed-latin-600-normal-DepVgxBB.woff2","/assets/barlow-condensed-latin-700-normal-Dmwat-ge.woff","/assets/barlow-condensed-latin-700-normal-v1xN8_Wq.woff2","/assets/index-CL1KVfMq.js","/assets/index-DOTnyMMp.css","/assets/maplibre-BS3NeydQ.js","/assets/maplibre-gl-CVpPnWVS.js","/assets/maplibre-gl-DNVN2dqC.css"]; // filled by scripts/precache.mjs after `vite build`
+// Pre-drive reminder: the push handler, built from src/sw/reminder.ts (vite.sw.config.ts). Absent in a dev build.
+try {
+  importScripts('/sw-reminder.js');
+} catch {
+  /* not built: the offline shell still works */
+}
 
 self.addEventListener('install', (e) => {
   e.waitUntil(
@@ -58,5 +64,21 @@ self.addEventListener('fetch', (e) => {
           return res;
         }),
     ),
+  );
+});
+
+// Pre-drive reminder clicked: bring RainCheck forward on that tab, or open it.
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  const preset = e.notification.data && e.notification.data.preset;
+  e.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
+      const win = list.find((c) => new URL(c.url).origin === self.location.origin);
+      if (win) {
+        win.postMessage({ type: 'rc-show-preset', preset });
+        return win.focus();
+      }
+      return self.clients.openWindow('/');
+    }),
   );
 });

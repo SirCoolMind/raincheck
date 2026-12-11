@@ -13,5 +13,5 @@
     "isolatedModules": true,
     "types": ["vite/client"]
   },
-  "include": ["src", "tests/unit", "vite.config.ts", "vitest.config.ts"]
+  "include": ["src", "tests/unit", "vite.config.ts", "vite.sw.config.ts", "vitest.config.ts"]
 }

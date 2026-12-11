@@ -226,7 +226,7 @@ export async function installMocks(page, scenario, opts = {}) {
     route.fulfill({ status: 200, contentType: 'application/json', headers: { ...cors, ...extra }, body: JSON.stringify(body) });
   const err = (route, status = 500) => route.fulfill({ status, contentType: 'application/json', headers: cors, body: '{"error":"mock"}' });
 
-  await page.route('**/*', async (route) => {
+  const handler = async (route) => {
     const req = route.request();
     const url = req.url();
     let u;
@@ -311,6 +311,9 @@ export async function installMocks(page, scenario, opts = {}) {
     }
     if (host === 'nominatim.openstreetmap.org') return json(route, fixtures.nominatim);
     return route.fulfill({ status: 404, contentType: 'text/plain', headers: cors, body: 'blocked in e2e' });
-  });
+  };
+  await page.route('**/*', handler);
+  // The service worker's own fetches (push reminder) only pass through context routes.
+  if (opts.worker) await page.context().route('**/*', handler);
   return ctl;
 }
