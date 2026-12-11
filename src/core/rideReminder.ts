@@ -26,16 +26,21 @@ export function remindersAvailable(t: TripsState): boolean {
 
 /**
  * The reminder due at `nowMs`, if any: a Morning or Evening departure between REMINDER_LATEST_MIN and
- * REMINDER_EARLIEST_MIN minutes from now whose key is not in `sent`. Checks yesterday/today/tomorrow so a
+ * REMINDER_EARLIEST_MIN minutes from now (or within `win`) whose key is not in `sent`. Checks yesterday/today/tomorrow so a
  * departure just after midnight is still caught the evening before.
  */
-export function dueReminder(t: TripsState, nowMs: number, sent: readonly string[] = []): DueReminder | null {
+export function dueReminder(
+  t: TripsState,
+  nowMs: number,
+  sent: readonly string[] = [],
+  win: { latestMin: number; earliestMin: number } = { latestMin: REMINDER_LATEST_MIN, earliestMin: REMINDER_EARLIEST_MIN },
+): DueReminder | null {
   if (!remindersAvailable(t)) return null;
   for (const preset of ['morning', 'evening'] as const) {
     const today = mytDateAt(t[preset].time, nowMs);
     for (const departMs of [today - DAY, today, today + DAY]) {
       const lead = departMs - nowMs;
-      if (lead < REMINDER_LATEST_MIN * MIN || lead > REMINDER_EARLIEST_MIN * MIN) continue;
+      if (lead < win.latestMin * MIN || lead > win.earliestMin * MIN) continue;
       const key = `${preset}:${mytSlotKey(departMs, 60).slice(0, 10)}`;
       if (!sent.includes(key)) return { preset, departMs, key };
     }

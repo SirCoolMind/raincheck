@@ -150,7 +150,7 @@ function general(root: HTMLElement, store: Store, actions: Actions): void {
   });
   auto.addEventListener('change', () => actions.setAutoRefresh(auto.checked));
   remind.addEventListener('change', () => actions.setRideReminders(remind.checked));
-  on(store, ['trips', 'autoRefresh', 'rideReminders', 'theme'], (s) => {
+  on(store, ['trips', 'autoRefresh', 'rideReminders', 'reminderPush', 'theme'], (s) => {
     if (document.activeElement !== mTime) mTime.value = s.trips.morning.time;
     if (document.activeElement !== eTime) eTime.value = s.trips.evening.time;
     auto.checked = s.autoRefresh;
@@ -165,7 +165,9 @@ function general(root: HTMLElement, store: Store, actions: Actions): void {
         ? 'Notifications are blocked for this site. Allow them in your browser’s site settings to turn this on.'
         : !ready
           ? 'Set up both a Morning and an Evening trip first.'
-          : `About 20 minutes before ${s.trips.morning.time} and ${s.trips.evening.time}, a notification sums up the drive. Only while RainCheck is open (a tab or the installed app).`;
+          : `About 20 minutes before ${s.trips.morning.time} and ${s.trips.evening.time}, a notification sums up the drive. ${
+              s.rideReminders && s.reminderPush ? 'It arrives even when RainCheck is closed.' : 'Only while RainCheck is open (a tab or the installed app).'
+            }`;
     themeInputs.forEach((l) => {
       const i = l.querySelector('input')!;
       i.checked = i.value === s.theme;

@@ -81,6 +81,8 @@ export interface AppState {
   autoRefresh: boolean;
   /** Notify 10–20 min before the Morning and Evening departures (needs both trips set up). */
   rideReminders: boolean;
+  /** This browser is subscribed to server push, so reminders arrive with RainCheck closed. */
+  reminderPush: boolean;
   editing: boolean;
 }
 

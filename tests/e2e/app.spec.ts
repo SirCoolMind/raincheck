@@ -517,4 +517,34 @@ test.describe('RainCheck e2e', () => {
     await settle(page, 1000);
     expect(await notes()).toHaveLength(1);
   });
+
+  test('22 a push wakes the service worker, which shows a reminder by itself (RainCheck closed)', async ({ page, context }) => {
+    await context.grantPermissions(['notifications']);
+    await openApp(page, SCENARIOS.rainAtMex, { worker: true });
+    await page.evaluate(() => navigator.serviceWorker.ready);
+    const cdp = await context.newCDPSession(page);
+    const regId = new Promise<string>((resolve) =>
+      cdp.on('ServiceWorker.workerRegistrationUpdated', (e) => {
+        const r = e.registrations.find((x) => !x.isDeleted);
+        if (r) resolve(r.registrationId);
+      }),
+    );
+    await cdp.send('ServiceWorker.enable');
+    // The worker runs on the real clock, not the page's fake one: put the Evening drive 15 real minutes out.
+    // The page copies the trips to IndexedDB, where the worker reads them.
+    const evening = MYT_HHMM(Math.ceil((Date.now() + 15 * 60_000) / (5 * 60_000)) * 5 * 60_000); // the field keeps 5-min steps
+    await page.locator('#settings-btn').click();
+    await page.locator('#evening-time').fill(evening);
+    await page.locator('#evening-time').dispatchEvent('change');
+    await page.locator('#settings-close').click();
+    await settle(page);
+    // An empty push, as cron/push-send.php sends.
+    await cdp.send('ServiceWorker.deliverPushMessage', { origin: new URL(page.url()).origin, registrationId: await regId, data: '' });
+    const titles = () => page.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications()).map((n) => n.title));
+    await expect.poll(titles, { timeout: 20_000 }).toEqual([expect.stringMatching(new RegExp(`^Evening drive ${evening}`))]);
+    const body = await page.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications())[0]?.body ?? '');
+    // The trip read from IndexedDB, then the forecast. The mocked forecasts are built around the page's fake
+    // date, so at the real date the worker gets "no forecast"; test 21 covers the summary text itself.
+    expect(body).toMatch(/^KLCC → Cyberjaya\n/);
+  });
 });

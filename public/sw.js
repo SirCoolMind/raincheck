@@ -3,6 +3,12 @@
 const VERSION = 'raincheck-shell-v1'; // replaced at build with a content hash
 const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg', '/icon-192.png', '/icon-512.png'];
 const ASSETS = []; /* __PRECACHE__ */ // filled by scripts/precache.mjs after `vite build`
+// Pre-drive reminder: the push handler, built from src/sw/reminder.ts (vite.sw.config.ts). Absent in a dev build.
+try {
+  importScripts('/sw-reminder.js');
+} catch {
+  /* not built: the offline shell still works */
+}
 
 self.addEventListener('install', (e) => {
   e.waitUntil(

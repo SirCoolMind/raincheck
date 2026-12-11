@@ -42,7 +42,9 @@ import { buildStretches, mytDateAt, roundToStep, stretchPoints } from './core/ti
 import { evaluateTrip } from './core/evaluate';
 import { calibrateModels } from './core/calibration';
 import { summarize } from './core/summary';
-import { dueReminder, pruneSent, reminderText, type ReminderPreset } from './core/rideReminder';
+import { remindersAvailable, type ReminderPreset } from './core/rideReminder';
+import { notificationOptions, REMINDER_TRIPS_KEY, runReminder } from './reminder';
+import { pushSupported, syncPush } from './push';
 import { pickBest, scanDepartures } from './core/bestTime';
 import { nearestVertex } from './core/geo';
 import type { MetMyForecast, MetMyWarning, RadarDetail, RadarIndex, RadarSample, RouteData, SourceHealth, SourceResult } from './core/types';
@@ -130,6 +132,7 @@ const store = new Store({
   theme,
   autoRefresh,
   rideReminders,
+  reminderPush: false,
   editing: false,
   radarSampleMs: null,
 } satisfies AppState);
@@ -766,69 +769,25 @@ setInterval(() => {
 
 // ───────────── pre-drive reminder ─────────────
 // 20 to 10 minutes before the Morning and Evening departures (once both trips are set up), a notification
-// sums up the drive. It runs only while RainCheck is open (a tab or the installed app): trips live in this
-// browser and there are no accounts, so there is no server that could push it.
+// sums up the drive. With push (api/push.php + cron/push-send.php) the service worker sends it with
+// RainCheck closed; this in-page timer is the fallback and covers browsers without push. Both share one
+// sent list in IndexedDB, so a departure is notified once.
 let reminderBusy = false;
 async function checkReminder(): Promise<void> {
   const s = store.get();
   if (!s.rideReminders || reminderBusy || typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
-  const nowMs = Date.now();
-  const sent = pruneSent(loadLocal<string[]>('reminders.sent', []), nowMs);
-  const due = dueReminder(s.trips, nowMs, sent);
-  if (!due) return;
   reminderBusy = true;
-  // Mark it first, so a second open tab or a slow forecast does not send it twice.
-  saveLocal('reminders.sent', [...sent, due.key]);
   try {
-    const f = await forecastFor(due.preset, due.departMs).catch(() => null);
-    const r = resolveSlot(store.get().trips, due.preset);
-    await notify(reminderText(due.preset, displayName(r), due.departMs, f?.summary ?? null, f?.rows, f?.best), due.preset);
+    await runReminder(s.trips, Date.now(), notify);
+  } catch {
+    /* try again next minute */
   } finally {
     reminderBusy = false;
   }
 }
 
-/**
- * Forecast one tab's trip at one departure without touching what is on screen. Uses the same sources and
- * rules as load(); the shared HTTP cache means a trip already on screen is not fetched again.
- */
-async function forecastFor(preset: ReminderPreset, departMs: number) {
-  const r = resolveSlot(store.get().trips, preset);
-  if (r.stops.length < 2) return null;
-  const { route } = await fetchRoute(r.stops);
-  if (!route) return null;
-  const stretches = buildStretches(route, r.stops, r.trip?.tripMin ?? autoTripMin(route.totalDurS));
-  const points = stretchPoints(stretches);
-  const signal = typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(20_000) : undefined;
-  const wt = signal ? { signal } : {};
-  const [om, mn, rv] = await Promise.all([
-    fetchOpenMeteo(points, wt).catch(() => null),
-    fetchMetNo(points, wt).catch(() => null),
-    fetchRadarIndex(wt).catch(() => null),
-  ]);
-  const sources: SourceResult[] = [...(om ?? []), ...(mn ? [mn] : [])];
-  if (!sources.some((x) => x.health.state !== 'failed' && x.series.some((p) => p !== null))) return null;
-  let samples: RadarSample[] | null = null;
-  let detail: RadarDetail[] | null = null;
-  let field: Awaited<ReturnType<typeof buildRadarField>> | null = null;
-  const latest = rv?.index?.frames.filter((fr) => fr.kind === 'past').at(-1);
-  if (rv?.index && latest && Date.now() - latest.time <= 30 * MIN) {
-    [samples, detail, field] = await Promise.all([
-      sampleRadar(rv.index, points, browserImageLoader).catch(() => null),
-      sampleRadarDetail(rv.index, points, browserImageLoader).catch(() => null),
-      buildRadarField(rv.index, points, browserImageLoader).catch(() => null),
-    ]);
-  }
-  const skills = field ? calibrateModels(sources, field.history, SOURCE_PRIOR_WEIGHTS) : null;
-  const nowMs = Date.now();
-  const run = (d: number) => evaluateTrip(stretches, d, sources, samples, nowMs, detail, field, skills);
-  const rows = scanDepartures(departMs, run, BEST_RANGE_MIN, BEST_STEP_MIN);
-  return { summary: summarize(run(departMs)), rows, best: pickBest(rows, nowMs - 5 * MIN) };
-}
-
 async function notify(t: { title: string; body: string }, preset: ReminderPreset): Promise<void> {
-  // The tag replaces an earlier reminder for the same tab instead of stacking.
-  const opts: NotificationOptions = { body: t.body, tag: `rc-ride-${preset}`, icon: '/icon-192.png', data: { preset } };
+  const opts = notificationOptions(preset, t.body);
   try {
     // Android Chrome only allows notifications from the service worker.
     const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : undefined;
@@ -850,6 +809,28 @@ async function notify(t: { title: string; body: string }, preset: ReminderPreset
     /* notifications unavailable */
   }
 }
+
+// The worker reads the trips from IndexedDB when a push wakes it (it cannot see localStorage).
+on(store, ['trips'], (s) => void idbSet(REMINDER_TRIPS_KEY, s.trips).catch(() => undefined));
+// Keep the server's copy of the two departure times current. Sent on every start too, so the server
+// knows the subscription is still in use (it drops ones not refreshed for 60 days).
+let pushSig = '';
+let pushSeq = 0;
+on(store, ['trips', 'rideReminders'], (s) => {
+  const ready = remindersAvailable(s.trips);
+  const times = { morning: ready ? s.trips.morning.time : null, evening: ready ? s.trips.evening.time : null };
+  const sig = JSON.stringify([s.rideReminders, times]);
+  if (sig === pushSig || !pushSupported()) return;
+  pushSig = sig;
+  const seq = ++pushSeq;
+  const run = () =>
+    syncPush(s.rideReminders, times).then((ok) => {
+      if (seq === pushSeq && store.get().reminderPush !== ok) store.set({ reminderPush: ok });
+    });
+  // The service worker registers on page load; wait for it before subscribing.
+  if (import.meta.env.PROD && s.rideReminders) void navigator.serviceWorker.ready.then(run);
+  else void run();
+});
 
 // Background tabs are throttled to about one timer a minute, which still lands inside the 10-minute window.
 setInterval(() => void checkReminder(), MIN);

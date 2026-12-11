@@ -29,7 +29,8 @@ function rc_dev(): bool
 
 function rc_env(string $name): ?string
 {
-    if (!rc_dev()) return null;
+    // Command-line scripts (cron/push-send.php) take the same overrides: only the operator sets their environment.
+    if (!rc_dev() && PHP_SAPI !== 'cli') return null;
     $v = getenv($name);
     return ($v === false || $v === '') ? null : $v;
 }

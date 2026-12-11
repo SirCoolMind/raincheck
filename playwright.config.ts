@@ -14,7 +14,7 @@ export default defineConfig({
   use: { baseURL: 'http://127.0.0.1:4176', trace: 'off', serviceWorkers: 'allow', reducedMotion: 'reduce' },
   webServer: {
     // Built app served by vite preview with NO /api backend: e2e mocks every network call from fixtures.
-    command: 'npx vite build --mode e2e --outDir dist-e2e && npx vite preview --outDir dist-e2e --port 4176 --strictPort --host 127.0.0.1',
+    command: 'npx vite build --mode e2e --outDir dist-e2e && npx vite build -c vite.sw.config.ts --mode e2e --outDir dist-e2e && npx vite preview --outDir dist-e2e --port 4176 --strictPort --host 127.0.0.1',
     url: 'http://127.0.0.1:4176',
     reuseExistingServer: false, // always a fresh e2e build in dist-e2e (never the prod dist/)
     timeout: 180_000,
