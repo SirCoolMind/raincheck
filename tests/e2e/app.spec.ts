@@ -518,6 +518,42 @@ test.describe('RainCheck e2e', () => {
     expect(await notes()).toHaveLength(1);
   });
 
+  test('23 reminder switches: Morning off means no Morning reminder; the main switch turns both off', async ({ page, context }) => {
+    await context.grantPermissions(['notifications']);
+    await page.addInitScript(() => {
+      const shown: string[] = [];
+      (window as any).__notes = shown;
+      ServiceWorkerRegistration.prototype.showNotification = async function (title: string) {
+        shown.push(title);
+      };
+    });
+    await openApp(page, SCENARIOS.rainAtMex); // 07:00, Morning 07:30
+    await page.locator('#settings-btn').click();
+    await expect(page.locator('#remind-morning')).toBeDisabled(); // off until the main switch is on
+    await page.locator('#ride-reminders').check();
+    await expect(page.locator('#remind-morning')).toBeChecked();
+    await expect(page.locator('#remind-evening')).toBeChecked();
+    await page.locator('#remind-morning').uncheck();
+    await expect(page.locator('#ride-reminders-note')).toContainText('before 18:00,');
+    await page.locator('#remind-evening').uncheck();
+    await expect(page.locator('#ride-reminders-note')).toHaveText('Both drives are off, so no reminders are sent.');
+    await page.locator('#remind-evening').check();
+    await page.locator('#ride-reminders').uncheck();
+    await expect(page.locator('#remind-morning')).toBeDisabled();
+    await page.locator('#ride-reminders').check();
+    await expect(page.locator('#remind-morning')).not.toBeChecked(); // the choice is kept
+    await page.locator('#settings-close').click();
+    await page.clock.fastForward('12:00'); // 07:12: Morning would be due
+    await settle(page, 1500);
+    expect(await page.evaluate(() => (window as any).__notes)).toEqual([]);
+    // Kept after a reload.
+    await page.reload();
+    await waitReady(page);
+    await page.locator('#settings-btn').click();
+    await expect(page.locator('#remind-morning')).not.toBeChecked();
+    await expect(page.locator('#remind-evening')).toBeChecked();
+  });
+
   test('22 a push wakes the service worker, which shows a reminder by itself (RainCheck closed)', async ({ page, context }) => {
     await context.grantPermissions(['notifications']);
     await openApp(page, SCENARIOS.rainAtMex, { worker: true });

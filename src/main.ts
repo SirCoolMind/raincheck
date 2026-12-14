@@ -42,8 +42,8 @@ import { buildStretches, mytDateAt, roundToStep, stretchPoints } from './core/ti
 import { evaluateTrip } from './core/evaluate';
 import { calibrateModels } from './core/calibration';
 import { summarize } from './core/summary';
-import { remindersAvailable, type ReminderPreset } from './core/rideReminder';
-import { notificationOptions, REMINDER_TRIPS_KEY, runReminder } from './reminder';
+import { ALL_DRIVES, remindersAvailable, type ReminderDrives, type ReminderPreset } from './core/rideReminder';
+import { notificationOptions, REMINDER_DRIVES_KEY, REMINDER_TRIPS_KEY, runReminder } from './reminder';
 import { pushSupported, syncPush } from './push';
 import { pickBest, scanDepartures } from './core/bestTime';
 import { nearestVertex } from './core/geo';
@@ -94,6 +94,7 @@ saveLocal('trips.v2', trips0);
 const theme = loadLocal<ThemePref>('theme', 'auto');
 const autoRefresh = loadLocal<boolean>('autoRefresh', false);
 const rideReminders = loadLocal<boolean>('rideReminders', false);
+const reminderDrives = { ...ALL_DRIVES, ...loadLocal<Partial<ReminderDrives>>('reminderDrives', {}) };
 // Before 13:00 → this morning; 13:00–20:00 → this evening; after 20:00 → tomorrow morning.
 const initialPreset: PresetId = mytHour(now) < 13 || mytHour(now) >= 20 ? 'morning' : 'evening';
 const base0 = baseFor(initialPreset, trips0, '', now);
@@ -133,6 +134,7 @@ const store = new Store({
   autoRefresh,
   rideReminders,
   reminderPush: false,
+  reminderDrives,
   editing: false,
   radarSampleMs: null,
 } satisfies AppState);
@@ -290,6 +292,11 @@ const actions: Actions = {
     Notification.requestPermission()
       .then((p) => apply(p === 'granted'))
       .catch(() => apply(false));
+  },
+  setReminderDrive: (preset, v) => {
+    const drives = { ...store.get().reminderDrives, [preset]: v };
+    saveLocal('reminderDrives', drives);
+    store.set({ reminderDrives: drives });
   },
   setEditing: (v) => {
     store.set({ editing: v });
@@ -778,7 +785,7 @@ async function checkReminder(): Promise<void> {
   if (!s.rideReminders || reminderBusy || typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
   reminderBusy = true;
   try {
-    await runReminder(s.trips, Date.now(), notify);
+    await runReminder(s.trips, Date.now(), notify, undefined, s.reminderDrives);
   } catch {
     /* try again next minute */
   } finally {
@@ -812,23 +819,30 @@ async function notify(t: { title: string; body: string }, preset: ReminderPreset
 
 // The worker reads the trips from IndexedDB when a push wakes it (it cannot see localStorage).
 on(store, ['trips'], (s) => void idbSet(REMINDER_TRIPS_KEY, s.trips).catch(() => undefined));
+on(store, ['reminderDrives'], (s) => void idbSet(REMINDER_DRIVES_KEY, s.reminderDrives).catch(() => undefined));
 // Keep the server's copy of the two departure times current. Sent on every start too, so the server
 // knows the subscription is still in use (it drops ones not refreshed for 60 days).
 let pushSig = '';
 let pushSeq = 0;
-on(store, ['trips', 'rideReminders'], (s) => {
+on(store, ['trips', 'rideReminders', 'reminderDrives'], (s) => {
   const ready = remindersAvailable(s.trips);
-  const times = { morning: ready ? s.trips.morning.time : null, evening: ready ? s.trips.evening.time : null };
-  const sig = JSON.stringify([s.rideReminders, times]);
+  // A drive switched off is sent as null, so the server sends no push for it.
+  const times = {
+    morning: ready && s.reminderDrives.morning ? s.trips.morning.time : null,
+    evening: ready && s.reminderDrives.evening ? s.trips.evening.time : null,
+  };
+  // Both drives off is the same as reminders off: unsubscribe this browser.
+  const active = s.rideReminders && (s.reminderDrives.morning || s.reminderDrives.evening);
+  const sig = JSON.stringify([active, times]);
   if (sig === pushSig || !pushSupported()) return;
   pushSig = sig;
   const seq = ++pushSeq;
   const run = () =>
-    syncPush(s.rideReminders, times).then((ok) => {
+    syncPush(active, times).then((ok) => {
       if (seq === pushSeq && store.get().reminderPush !== ok) store.set({ reminderPush: ok });
     });
   // The service worker registers on page load; wait for it before subscribing.
-  if (import.meta.env.PROD && s.rideReminders) void navigator.serviceWorker.ready.then(run);
+  if (import.meta.env.PROD && active) void navigator.serviceWorker.ready.then(run);
   else void run();
 });
 

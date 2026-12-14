@@ -83,6 +83,8 @@ export interface AppState {
   rideReminders: boolean;
   /** This browser is subscribed to server push, so reminders arrive with RainCheck closed. */
   reminderPush: boolean;
+  /** Which drives get a reminder while reminders are on. */
+  reminderDrives: { morning: boolean; evening: boolean };
   editing: boolean;
 }
 
@@ -153,6 +155,8 @@ export interface Actions {
   setAutoRefresh(on: boolean): void;
   /** Turning on asks for notification permission; it stays off if the browser refuses. */
   setRideReminders(on: boolean): void;
+  /** Switch the reminder for one drive on or off. */
+  setReminderDrive(preset: 'morning' | 'evening', on: boolean): void;
   setEditing(on: boolean): void;
   moveWaypoint(id: string, lat: number, lon: number): void;
   insertVia(lat: number, lon: number): void;

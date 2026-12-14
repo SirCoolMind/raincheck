@@ -10,6 +10,9 @@ const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
 
 export type ReminderPreset = 'morning' | 'evening';
+/** Which drives get a reminder (Settings → Reminders). */
+export type ReminderDrives = Record<ReminderPreset, boolean>;
+export const ALL_DRIVES: ReminderDrives = { morning: true, evening: true };
 
 export interface DueReminder {
   preset: ReminderPreset;
@@ -34,9 +37,11 @@ export function dueReminder(
   nowMs: number,
   sent: readonly string[] = [],
   win: { latestMin: number; earliestMin: number } = { latestMin: REMINDER_LATEST_MIN, earliestMin: REMINDER_EARLIEST_MIN },
+  drives: ReminderDrives = ALL_DRIVES,
 ): DueReminder | null {
   if (!remindersAvailable(t)) return null;
   for (const preset of ['morning', 'evening'] as const) {
+    if (!drives[preset]) continue;
     const today = mytDateAt(t[preset].time, nowMs);
     for (const departMs of [today - DAY, today, today + DAY]) {
       const lead = departMs - nowMs;

@@ -9,7 +9,7 @@ import { evaluateTrip } from './core/evaluate';
 import { calibrateModels } from './core/calibration';
 import { summarize } from './core/summary';
 import { pickBest, scanDepartures } from './core/bestTime';
-import { dueReminder, pruneSent, reminderText, type ReminderPreset, type ReminderText } from './core/rideReminder';
+import { ALL_DRIVES, dueReminder, pruneSent, reminderText, type ReminderDrives, type ReminderPreset, type ReminderText } from './core/rideReminder';
 import type { DepartureRow, RadarDetail, RadarSample, SourceResult, Summary } from './core/types';
 import { fetchRoute } from './sources/osrm';
 import { fetchOpenMeteo } from './sources/openmeteo';
@@ -21,6 +21,8 @@ const MIN = 60_000;
 /** IndexedDB keys (the app's 'http' store): the trips the worker reads, and the departures already notified. */
 export const REMINDER_TRIPS_KEY = 'reminder:trips';
 export const REMINDER_SENT_KEY = 'reminder:sent';
+/** Which drives are switched on (the worker cannot read localStorage). */
+export const REMINDER_DRIVES_KEY = 'reminder:drives';
 
 /** Forecast one tab's trip at one departure: headline summary plus the best-time scan around it. */
 export async function forecastTrip(
@@ -68,17 +70,22 @@ export function notificationOptions(preset: ReminderPreset, body: string): Notif
 
 /**
  * Send the reminder that is due now, if any. 'sent' = shown; 'already' = this departure was notified before;
- * 'none' = nothing due (or no trips). `win` widens the window for a push that arrives a little late.
+ * 'off' = due but that drive's reminder is switched off; 'none' = nothing due (or no trips). `win` widens the window for a push that arrives a little late.
  */
 export async function runReminder(
   trips: TripsState,
   nowMs: number,
   show: (text: ReminderText, preset: ReminderPreset) => Promise<void>,
   win?: { latestMin: number; earliestMin: number },
-): Promise<'sent' | 'already' | 'none'> {
+  drives: ReminderDrives = ALL_DRIVES,
+): Promise<'sent' | 'already' | 'none' | 'off'> {
   const sent = pruneSent((await idbGet<string[]>(REMINDER_SENT_KEY)) ?? [], nowMs);
-  const due = dueReminder(trips, nowMs, sent, win);
-  if (!due) return dueReminder(trips, nowMs, [], win) ? 'already' : 'none';
+  const due = dueReminder(trips, nowMs, sent, win, drives);
+  if (!due) {
+    if (dueReminder(trips, nowMs, [], win, drives)) return 'already';
+    // A drive is due but its reminder is switched off (a push sent before the server heard of the change).
+    return dueReminder(trips, nowMs, [], win) ? 'off' : 'none';
+  }
   // Mark it first, so the other side (page or worker) or a slow forecast does not send it twice.
   await idbSet(REMINDER_SENT_KEY, [...sent, due.key]);
   const f = await forecastTrip(trips, due.preset, due.departMs).catch(() => null);

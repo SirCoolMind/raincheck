@@ -38,6 +38,13 @@ describe('runReminder (shared by the page and the service worker)', () => {
     expect(shown).toEqual(['Evening drive 18:00']);
   });
 
+  it('says "off" when the due drive is switched off, and shows nothing', async () => {
+    const shown: string[] = [];
+    const now = parseMytLocal('2026-12-12T07:12');
+    expect(await runReminder(trips, now, async (t) => void shown.push(t.title), undefined, { morning: false, evening: true })).toBe('off');
+    expect(shown).toEqual([]);
+  });
+
   it('tags notifications per tab so a second one replaces the first', () => {
     expect(notificationOptions('evening', 'x')).toMatchObject({ tag: 'rc-ride-evening', data: { preset: 'evening' } });
   });

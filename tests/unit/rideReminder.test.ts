@@ -46,6 +46,13 @@ describe('dueReminder', () => {
     expect(dueReminder(late, at('2026-12-11T23:50'))).toEqual({ preset: 'evening', departMs: at('2026-12-12T00:05'), key: 'evening:2026-12-12' });
   });
 
+  it('skips a drive whose reminder is switched off', () => {
+    const win = { latestMin: 10, earliestMin: 20 };
+    expect(dueReminder(t, at('2026-12-11T07:15'), [], win, { morning: false, evening: true })).toBeNull();
+    expect(dueReminder(t, at('2026-12-11T17:45'), [], win, { morning: false, evening: true })?.preset).toBe('evening');
+    expect(dueReminder(t, at('2026-12-11T17:45'), [], win, { morning: true, evening: false })).toBeNull();
+  });
+
   it('stays quiet without both trips', () => {
     expect(dueReminder(emptyTrips(), at('2026-12-11T07:15'))).toBeNull();
   });
