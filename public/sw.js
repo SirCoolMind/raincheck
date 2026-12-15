@@ -3,6 +3,12 @@
 const VERSION = 'raincheck-shell-v1'; // replaced at build with a content hash
 const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg', '/icon-192.png', '/icon-512.png'];
 const ASSETS = []; /* __PRECACHE__ */ // filled by scripts/precache.mjs after `vite build`
+// Pre-drive reminder: the push handler, built from src/sw/reminder.ts (vite.sw.config.ts). Absent in a dev build.
+try {
+  importScripts('/sw-reminder.js');
+} catch {
+  /* not built: the offline shell still works */
+}
 
 self.addEventListener('install', (e) => {
   e.waitUntil(
@@ -58,5 +64,21 @@ self.addEventListener('fetch', (e) => {
           return res;
         }),
     ),
+  );
+});
+
+// Pre-drive reminder clicked: bring RainCheck forward on that tab, or open it.
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  const preset = e.notification.data && e.notification.data.preset;
+  e.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
+      const win = list.find((c) => new URL(c.url).origin === self.location.origin);
+      if (win) {
+        win.postMessage({ type: 'rc-show-preset', preset });
+        return win.focus();
+      }
+      return self.clients.openWindow('/');
+    }),
   );
 });

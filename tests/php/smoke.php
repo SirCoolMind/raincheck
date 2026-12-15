@@ -231,6 +231,76 @@ try {
     proc_close($fake);
     @unlink($out);
 
+    // ---- push reminders: unconfigured server
+    [$srv] = start_server([]);
+    $r = req('/api/push.php');
+    check('push: no VAPID key -> 503 not_configured', $r['status'] === 503 && ($r['json']['error']['code'] ?? '') === 'not_configured', (string) $r['status']);
+    $r = req('/api/push-lib.php');
+    check('push: the library is not an endpoint -> 404', $r['status'] === 404, (string) $r['status']);
+    stop_server($srv);
+
+    // ---- push reminders: subscribe, then the cron script sends a signed empty push 20 min before
+    $pk = openssl_pkey_new(['curve_name' => 'prime256v1', 'private_key_type' => OPENSSL_KEYTYPE_EC]);
+    openssl_pkey_export($pk, $pem);
+    [$srv, $pushCache] = start_server(['VAPID_PRIVATE_KEY' => $pem, 'VAPID_SUBJECT' => 'mailto:test@example.test', 'RAINCHECK_PUSH_PER_MIN' => '50']);
+    $r = req('/api/push.php');
+    $pub = (string) ($r['json']['publicKey'] ?? '');
+    check('push: GET -> 65-byte public key', $r['status'] === 200 && strlen(base64_decode(strtr($pub, '-_', '+/'))) === 65, (string) $r['status']);
+    $sub = fn(array $b) => req('/api/push.php', 'POST', $json, json_encode($b));
+    $r = $sub(['endpoint' => 'https://evil.example.test/x', 'morning' => '07:30']);
+    check('push: endpoint on an unknown host -> 422', $r['status'] === 422 && ($r['json']['error']['code'] ?? '') === 'bad_endpoint', (string) $r['status']);
+    $r = $sub(['endpoint' => 'https://fcm.googleapis.com/fcm/send/abc', 'morning' => '7:30']);
+    check('push: bad time -> 422', $r['status'] === 422 && ($r['json']['error']['code'] ?? '') === 'bad_time', (string) $r['status']);
+    $r = $sub(['endpoint' => 'https://fcm.googleapis.com/fcm/send/abc', 'morning' => '07:30', 'evening' => '18:00']);
+    check('push: subscribe -> 200', $r['status'] === 200 && ($r['json']['ok'] ?? false) === true, (string) $r['status']);
+    $sub(['endpoint' => 'https://fcm.googleapis.com/gone/def', 'morning' => '07:30', 'evening' => null]);
+    $sub(['endpoint' => 'https://fcm.googleapis.com/fcm/send/ghi', 'morning' => null, 'evening' => null]);
+    $saved = json_decode((string) @file_get_contents($pushCache . '/push/' . hash('sha256', 'https://fcm.googleapis.com/fcm/send/abc') . '.json'), true);
+    check('push: stores only the endpoint and times', is_array($saved) && array_keys($saved) === ['endpoint', 'morning', 'evening', 'updated', 'sent']);
+    stop_server($srv);
+
+    $pushOut = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'raincheck-fake-push-' . bin2hex(random_bytes(4)) . '.jsonl';
+    $fake = proc_open([PHP_BINARY, '-S', '127.0.0.1:8797', $root . '/tests/php/fake-push.php'],
+        [0 => ['file', $nul, 'r'], 1 => ['file', $nul, 'w'], 2 => ['file', $nul, 'w']], $pp, $root, array_merge(getenv(), ['FAKE_PUSH_OUT' => $pushOut]));
+    usleep(500000);
+    $cron = function (string $myt) use ($root, $pem, $pushCache, $nul): string {
+        $now = (string) (strtotime($myt . ' +08:00'));
+        $p = proc_open([PHP_BINARY, $root . '/cron/push-send.php'], [0 => ['file', $nul, 'r'], 1 => ['pipe', 'w'], 2 => ['file', $nul, 'w']], $pipes, $root,
+            array_merge(getenv(), ['VAPID_PRIVATE_KEY' => $pem, 'RAINCHECK_CACHE_DIR' => $pushCache, 'RAINCHECK_PUSH_OVERRIDE' => 'http://127.0.0.1:8797', 'RAINCHECK_PUSH_NOW' => $now]));
+        $o = stream_get_contents($pipes[1]);
+        fclose($pipes[1]);
+        proc_close($p);
+        return (string) $o;
+    };
+    $pushes = fn() => array_map(fn($l) => json_decode($l, true), array_filter(explode("\n", (string) @file_get_contents($pushOut))));
+    $cron('2026-12-11 07:05');
+    check('push cron: 25 min before -> nothing', count($pushes()) === 0);
+    $cron('2026-12-11 07:10');
+    $got = $pushes();
+    $paths = array_column($got, 'path');
+    sort($paths);
+    check('push cron: 20 min before -> one push per subscription with that departure', $paths === ['/fcm/send/abc', '/gone/def'], json_encode($paths));
+    $jwt = [];
+    preg_match('/^vapid t=([^.]+)\.([^.]+)\.([^,]+), k=(\S+)$/', (string) ($got[0]['auth'] ?? ''), $jwt);
+    $claims = json_decode((string) base64_decode(strtr($jwt[2] ?? '', '-_', '+/')), true);
+    $raw = base64_decode(strtr($jwt[3] ?? '', '-_', '+/'));
+    $int = fn(string $b) => "\x02" . chr(strlen($b = ltrim($b, "\0") ?: "\0") + (ord($b[0]) > 127 ? 1 : 0)) . (ord($b[0]) > 127 ? "\0" : '') . $b;
+    $der = (function ($r, $s) { $body = $r . $s; return "\x30" . chr(strlen($body)) . $body; })($int(substr($raw, 0, 32)), $int(substr($raw, 32)));
+    $pubPem = openssl_pkey_get_details($pk)['key'];
+    check('push cron: VAPID JWT is ES256-signed for the push origin', ($jwt[4] ?? '') === $pub && ($claims['aud'] ?? '') === 'https://fcm.googleapis.com'
+        && openssl_verify("{$jwt[1]}.{$jwt[2]}", $der, $pubPem, OPENSSL_ALGO_SHA256) === 1);
+    check('push cron: empty body, TTL 600', ($got[0]['body'] ?? 'x') === '' && ($got[0]['ttl'] ?? '') === '600');
+    $cron('2026-12-11 07:11');
+    check('push cron: not sent twice for one departure', count($pushes()) === 2);
+    check('push cron: 410 Gone drops the subscription', !is_file($pushCache . '/push/' . hash('sha256', 'https://fcm.googleapis.com/gone/def') . '.json'));
+    $cron('2026-12-11 17:40');
+    check('push cron: evening departure -> one more push', count($pushes()) === 3);
+    $cron('2026-12-12 07:10');
+    check('push cron: next morning -> sent again', count($pushes()) === 4);
+    proc_terminate($fake);
+    proc_close($fake);
+    @unlink($pushOut);
+
     // ---- strict mode: header-less requests refused
     [$srv] = start_server(['RAINCHECK_REQUIRE_BROWSER_HEADERS' => '1']);
     $r = req('/api/radar.php');

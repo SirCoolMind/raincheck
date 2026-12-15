@@ -36,4 +36,8 @@ return [
     'FEEDBACK_TO' => '',
     // Key that signs the feedback sum check. Empty = a random key created once in CACHE_DIR/feedback/.
     'FEEDBACK_SECRET' => '',
+    // Push reminders (DEPLOY.md 6b). Private key from `php scripts/vapid-key.php`; empty = in-app reminders only.
+    'VAPID_PRIVATE_KEY' => '',
+    // Contact for push services: 'mailto:you@example.com' or a https URL. Empty = SITE_URL.
+    'VAPID_SUBJECT' => '',
 ];

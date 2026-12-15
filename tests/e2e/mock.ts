@@ -10,6 +10,8 @@ export interface MockOpts {
   delayMs?: number;
   /** false = first visit (nothing stored). Default: the test commute is saved as a returning user's route. */
   seed?: boolean;
+  /** Also mock the service worker's requests (context-level route). */
+  worker?: boolean;
 }
 export interface Scenario {
   name: string;
